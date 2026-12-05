@@ -1,0 +1,443 @@
+/* vault-gui driven headless (SDL's dummy video, software renderer): make a vault, add a login through the editor,
+   search, copy (marked secret for KDE, cleared after 30 s), reveal, trash and restore, the generator, lock and unlock,
+   the 15-minute lock and Esc Esc. Screenshots of each screen go to build/gui-shots/ as PNG. */
+#define main gui_main
+#include "../gui.c"
+#undef main
+#include <sys/stat.h>
+
+static int failures, checks;
+#define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static int64_t moved, started;   /* seconds the test moved the clocks on, from the date it began them at */
+static int64_t moved_wall(void) { if (!started) started = (int64_t)time(NULL); return started + moved; }
+static int64_t moved_boot(void) { return 1000 + moved; }
+
+/* each event as the main loop handles it: the event, then the loop's tick */
+static void press(SDL_Keycode k, SDL_Keymod mod)
+{
+    SDL_Event e = {.key = {.type = SDL_EVENT_KEY_DOWN, .key = k, .mod = mod, .down = true}};
+    event(&e);
+    tick();
+}
+
+static void type(const char *t)
+{
+    SDL_Event e = {.text = {.type = SDL_EVENT_TEXT_INPUT, .text = t}};
+    event(&e);
+    tick();
+}
+
+static void click_on(Action a, int arg)
+{
+    render();
+    for (int i = 0; i < hit_count; i++)
+        if (hits[i].action == a && hits[i].arg == arg) {
+            SDL_Event e = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = 1, .x = hits[i].x + 2, .y = hits[i].y + 2}};
+            event(&e);
+            return;
+        }
+    printf("(no place to click for action %d/%d)\n", a, arg);
+}
+
+/* ---- PNG, stored (no compression): enough for a screenshot to look at ---- */
+static uint32_t crc_table[256];
+static uint32_t crc(uint32_t c, const uint8_t *p, size_t n)
+{
+    if (!crc_table[1]) for (uint32_t i = 0; i < 256; i++) { uint32_t x = i; for (int k = 0; k < 8; k++) x = x & 1 ? 0xedb88320u ^ (x >> 1) : x >> 1; crc_table[i] = x; }
+    c = ~c;
+    while (n--) c = crc_table[(c ^ *p++) & 255] ^ (c >> 8);
+    return ~c;
+}
+static void be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static void chunk(FILE *f, const char *type4, const uint8_t *data, size_t n)
+{
+    uint8_t len[4], c[4];
+    be32(len, (uint32_t)n);
+    fwrite(len, 1, 4, f);
+    uint32_t sum = crc(0, (const uint8_t *)type4, 4);
+    sum = crc(sum, data, n);
+    fwrite(type4, 1, 4, f); fwrite(data, 1, n, f);
+    be32(c, sum); fwrite(c, 1, 4, f);
+}
+
+static void shot(const char *name)
+{
+    render();
+    SDL_Surface *s = SDL_RenderReadPixels(ren, NULL);
+    if (!s) return;
+    SDL_Surface *rgb = SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGB24);
+    SDL_DestroySurface(s);
+    if (!rgb) return;
+    mkdir("build/gui-shots", 0700);
+    char path[256];
+    snprintf(path, sizeof path, "build/gui-shots/%s.png", name);
+    FILE *f = fopen(path, "wb");
+    size_t row = (size_t)rgb->w * 3 + 1, raw_size = row * (size_t)rgb->h;
+    uint8_t *raw = malloc(raw_size);
+    for (int y = 0; y < rgb->h; y++) { raw[y * row] = 0; memcpy(raw + y * row + 1, (uint8_t *)rgb->pixels + y * rgb->pitch, row - 1); }
+    size_t blocks = (raw_size + 65534) / 65535, z_size = 2 + raw_size + blocks * 5 + 4;
+    uint8_t *z = malloc(z_size), *w = z;
+    *w++ = 0x78; *w++ = 0x01;
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < raw_size; i++) { a = (a + raw[i]) % 65521; b = (b + a) % 65521; }
+    for (size_t off = 0; off < raw_size; off += 65535) {
+        size_t n = raw_size - off < 65535 ? raw_size - off : 65535;
+        *w++ = off + n >= raw_size;
+        *w++ = (uint8_t)n; *w++ = (uint8_t)(n >> 8); *w++ = (uint8_t)~n; *w++ = (uint8_t)(~n >> 8);
+        memcpy(w, raw + off, n); w += n;
+    }
+    be32(w, b << 16 | a); w += 4;
+    uint8_t ihdr[13];
+    be32(ihdr, (uint32_t)rgb->w); be32(ihdr + 4, (uint32_t)rgb->h);
+    ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    fwrite("\x89PNG\r\n\x1a\n", 1, 8, f);
+    chunk(f, "IHDR", ihdr, 13);
+    chunk(f, "IDAT", z, (size_t)(w - z));
+    chunk(f, "IEND", NULL, 0);
+    fclose(f);
+    free(raw); free(z);
+    SDL_DestroySurface(rgb);
+}
+
+static char *clipboard_mime(const char *mime)
+{
+    size_t n = 0;
+    void *d = SDL_GetClipboardData(mime, &n);
+    if (!d) return NULL;
+    char *s = malloc(n + 1);
+    memcpy(s, d, n); s[n] = 0;
+    SDL_free(d);
+    return s;
+}
+
+int main(void)
+{
+    setenv("SDL_VIDEODRIVER", "dummy", 1);
+    setenv("SDL_RENDER_DRIVER", "software", 1);
+    if (system("rm -rf build/gui-test && mkdir -p build/gui-test")) return 2;
+    snprintf(vault_path, sizeof vault_path, "build/gui-test/passwords.vault");
+    sec = mmap(NULL, sizeof *sec, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    gen = GEN_DEFAULT;
+    if (view_init("Vault", "vault", GUI_VERSION) < 0) { printf("gui FAIL no window: %s\n", SDL_GetError()); return 1; }
+    /* a report's long line wraps: after the last space that fits, else at the width, by characters, never nothing */
+    CHECK(row_bytes("abc def ghi", 11, 5) == 4 && row_bytes("ghi", 3, 5) == 3, "wrap: after the space that fits");
+    CHECK(row_bytes("abcdefgh", 8, 3) == 3, "wrap: a word wider than the row breaks at the width");
+    CHECK(row_bytes("\xc3\xa9\xc3\xa9\xc3\xa9 \xc3\xa9\xc3\xa9", 12, 4) == 7, "wrap: counted in characters, not bytes");
+    CHECK(row_bytes("abc", 3, 0) == 1, "wrap: a row too narrow still takes one character");
+    SDL_SetWindowSize(win, 1400, 900);
+    lock();
+    CHECK(screen == LOCKED && creating, "no vault yet: the window offers to make one");
+    shot("1-make");
+    type("pass one"); press(SDLK_TAB, 0); type("pass two"); press(SDLK_RETURN, 0);
+    CHECK(!unlocked && strstr(notice, "differ"), "two different passwords are refused");
+    press(SDLK_TAB, 0);
+    for (int i = 0; i < 3; i++) press(SDLK_BACKSPACE, 0);
+    type("one");
+    press(SDLK_RETURN, 0);
+    CHECK(unlocked && screen == MAIN && !access(vault_path, F_OK), "made and open: %s", notice);
+    CHECK(setup_copy, "setup's last step: a copy elsewhere is offered");
+    render();
+    shot("0-setup-copy");
+    press(SDLK_N, SDL_KMOD_CTRL);
+    CHECK(setup_copy && screen == MAIN, "the copy step stays until answered");
+    press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
+    CHECK(!setup_copy && strstr(notice, "Not now: F1, then C"), "Esc: not now, and how to save one later: %s", notice);
+
+    /* a login through the editor: speed it up for the rest of the test with a small key memory */
+    char error[300];
+    vault_change_password(&v, "pass one", 8, 64, error, sizeof error);
+    press(SDLK_N, SDL_KMOD_CTRL);
+    CHECK(screen == EDIT && editing, "Ctrl+N opens a new login");
+    type("Example Bank"); press(SDLK_TAB, 0);
+    type("Money"); press(SDLK_TAB, 0);
+    type("saver@example.test"); press(SDLK_TAB, 0);
+    type("p@ss w0rd!"); press(SDLK_TAB, 0);
+    type("https://bank.example.test/login"); press(SDLK_RETURN, 0); type("https://alt.example.test"); press(SDLK_TAB, 0);
+    type("JBSWY3DPEHPK3PXP"); press(SDLK_TAB, 0);
+    type("line one"); press(SDLK_RETURN, 0); type("line two");
+    shot("2-edit");
+    press(SDLK_S, SDL_KMOD_CTRL);
+    CHECK(screen == MAIN && shown_count == 1 && strstr(notice, "Saved"), "Ctrl+S saves: %s", notice);
+    Json *it = shown[0];
+    CHECK(!strcmp(item_password(it), "p@ss w0rd!") && !strcmp(vault_folder_name(&v, json_string(it, "folderId")), "Money") &&
+          json_count(json_get(json_get(it, "login"), "uris")) == 2 && !strcmp(json_string(it, "notes"), "line one\nline two"),
+          "every field kept: two addresses, a folder, notes on two lines");
+    Vault check;
+    CHECK(vault_open(&check, vault_path, "pass one", 8, error, sizeof error) && find_item(&check, "Example Bank", NULL), "on disk");
+    vault_close(&check);
+
+    shot("3-main");
+    press(SDLK_RETURN, 0);
+    char *text = SDL_GetClipboardText();
+    char *hint = clipboard_mime("x-kde-passwordManagerHint");
+    CHECK(text && !strcmp(text, "p@ss w0rd!") && clip_owned, "Enter copies the password");
+    CHECK(hint && !strcmp(hint, "secret"), "the copy is marked secret for KDE's clipboard history (%s)", hint ? hint : "none");
+    SDL_free(text); free(hint);
+    clip_at -= 31000;
+    tick();
+    text = SDL_GetClipboardText();
+    CHECK(!clip_owned && (!text || !*text), "the clipboard is cleared after 30 s");
+    SDL_free(text);
+    press(SDLK_T, SDL_KMOD_CTRL);
+    text = SDL_GetClipboardText();
+    CHECK(text && strlen(text) == 6 && strspn(text, "0123456789") == 6, "Ctrl+T copies the authenticator code");
+    SDL_free(text);
+    press(SDLK_R, SDL_KMOD_CTRL);
+    shot("4-revealed");
+    CHECK(reveal, "Ctrl+R shows the secrets");
+
+    type("nothing like this");
+    CHECK(shown_count == 0, "a search that matches nothing shows nothing");
+    press(SDLK_ESCAPE, 0);
+    CHECK(shown_count == 1 && !sec->search.len, "Esc clears the search");
+    escape_key = (esc2){0};
+    type("bank");
+    CHECK(shown_count == 1, "the search finds by name");
+    press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
+    type("alt.example");
+    CHECK(shown_count == 1, "the search finds by address");
+    press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
+
+    press(SDLK_DELETE, 0);
+    CHECK(shown_count == 1 && confirm_delete, "Delete once asks again");
+    press(SDLK_DELETE, 0);
+    CHECK(shown_count == 0, "Delete twice moves it to the trash");
+    press(SDLK_7, SDL_KMOD_CTRL);
+    CHECK(filter == F_TRASH && shown_count == 1, "Ctrl+7 shows the trash");
+    shot("5-trash");
+    click_on(H_RESTORE, 0);
+    press(SDLK_1, SDL_KMOD_CTRL);
+    CHECK(shown_count == 1 && !item_trashed(shown[0]), "Restore brings it back");
+
+    press(SDLK_G, SDL_KMOD_CTRL);
+    CHECK(screen == GENERATOR && strlen(sec->gen) == 20, "Ctrl+G makes a password of 20");
+    press(SDLK_W, 0);
+    shot("6-generator");
+    CHECK(gen.words == 5 && strchr(sec->gen, '-'), "w gives words");
+    press(SDLK_Y, 0);
+    CHECK(gen.words == 0 && gen.length == 20, "y puts the usual back");
+    press(SDLK_RETURN, 0);
+    text = SDL_GetClipboardText();
+    CHECK(screen == MAIN && text && strlen(text) == 20, "Enter copies the new password");
+    SDL_free(text);
+
+    press(SDLK_F2, 0);
+    press(SDLK_TAB, 0); press(SDLK_TAB, 0); press(SDLK_TAB, 0);
+    press(SDLK_G, SDL_KMOD_CTRL);
+    press(SDLK_RETURN, 0);
+    CHECK(screen == EDIT && strlen(sec->edit[3].text) == 20, "in the editor, Ctrl+G then Enter puts a new password in the field");
+    press(SDLK_F8, 0);
+    CHECK(!strcmp(item_password(shown[0]), "p@ss w0rd!"), "F8 drops the change");
+
+    /* the editor marks the item "ask again"; a new password keeps the old one in its history */
+    press(SDLK_F2, 0);
+    for (int i = 0; i < ef_count && ef[ef_focus].kind != K_REPROMPT; i++) press(SDLK_TAB, 0);
+    press(SDLK_SPACE, 0);
+    ef_focus = 3;
+    field_set(&sec->edit[3], "n3w-p4ss");
+    press(SDLK_S, SDL_KMOD_CTRL);
+    Json *bank = shown[sel];
+    CHECK(item_reprompt(bank) && !strcmp(item_password(bank), "n3w-p4ss") && json_count(json_get(bank, "passwordHistory")) == 1 &&
+          !strcmp(json_string(json_get(bank, "passwordHistory")->child, "password"), "p@ss w0rd!"), "Ask again set; the old password kept");
+    SDL_SetClipboardText("unchanged");
+    press(SDLK_RETURN, 0);
+    text = SDL_GetClipboardText();
+    CHECK(asking && text && !strcmp(text, "unchanged"), "a marked item asks before copying");
+    SDL_free(text);
+    shot("8-ask-again");
+    type("wrong"); press(SDLK_RETURN, 0);
+    CHECK(asking && strstr(notice, "Wrong"), "a wrong answer copies nothing and asks on");
+    type("pass one"); press(SDLK_RETURN, 0);
+    text = SDL_GetClipboardText();
+    CHECK(!asking && text && !strcmp(text, "n3w-p4ss") && verified == bank, "the right one copies");
+    SDL_free(text);
+    press(SDLK_R, SDL_KMOD_CTRL);
+    CHECK(reveal && !asking, "then Ctrl+R shows without asking again");
+    shot("9-history");
+    press(SDLK_R, SDL_KMOD_CTRL);
+    press(SDLK_7, SDL_KMOD_CTRL); tick(); press(SDLK_1, SDL_KMOD_CTRL); tick();
+    press(SDLK_T, SDL_KMOD_CTRL);
+    CHECK(asking, "chosen again, asked again");
+    press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
+    CHECK(!asking, "Esc gives up asking");
+
+    /* Help's self-test: T starts it off the window's thread; its report shows; Enter copies it, Esc closes it */
+    press(SDLK_F1, 0);
+    press(SDLK_T, 0);
+    type("t");
+    CHECK(st_shown && !help && !sec->search.len, "F1 then T opens the self-test; the T typed nowhere");
+    for (int i = 0; st_thread && i < 600; i++) { SDL_Delay(100); tick(); }
+    CHECK(!st_thread && st_out && json_int(st_out, "failed", 1) == 0 && json_int(st_out, "passed", 0) >= 23,
+          "the self-test passes here: %s", st_out ? json_string(st_out, "report") : "no result");
+    render();
+    shot("10-selftest");
+    press(SDLK_RETURN, 0);
+    text = SDL_GetClipboardText();
+    CHECK(text && strstr(text, "vault self-test") && strstr(text, "this device's vault") && !strstr(text, "Example Bank") &&
+          !strstr(text, "pass one"), "Enter copies the report, nothing of the vault in it");
+    SDL_free(text);
+    press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
+    CHECK(!st_shown, "Esc closes the self-test");
+
+    /* copies elsewhere: said before any copy; the save dialog's answer, as the dialog gives it, saves one and the banner
+       goes; the open dialog's answer checks one; a cancelled dialog does nothing */
+    Json *spare = vault_new_item(&v, ITEM_NOTE, "Spare note");
+    CHECK(spare && save(), "copies: a second item");
+    copies_banner();
+    CHECK(strstr(banner, "no copy elsewhere yet"), "copies: none yet is said: %s", banner);
+    if (system("mkdir -p build/gui-test/stick")) return 2;
+    const char *stick[] = {"build/gui-test/stick/passwords.vault", NULL}, *none[] = {NULL};
+    picked_file((void *)(intptr_t)PICK_SAVE, none, 0);
+    tick();
+    CHECK(access(stick[0], F_OK), "copies: a cancelled dialog writes nothing");
+    picked_file((void *)(intptr_t)PICK_SAVE, stick, 0);
+    tick();
+    CHECK(!access(stick[0], F_OK) && strstr(notice, "A copy of save") && !strstr(banner, "Copies:"),
+          "copies: the save dialog's answer saves one, and the banner goes: %s / %s", notice, banner);
+    picked_file((void *)(intptr_t)PICK_CHECK, stick, 0);
+    tick();
+    CHECK(ck_shown && ck_opens && ck_report.data && strstr(ck_report.data, "the same"), "copies: the open dialog's answer checks one: %s",
+          ck_report.data ? ck_report.data : "");
+    render();
+    shot("11-copycheck");
+    press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
+    CHECK(!ck_shown, "Esc closes the copy check");
+    CHECK(vault_purge(&v, spare) && save() && json_count(vault_items(&v)) == 1, "copies: the spare note deleted for good");
+    picked_file((void *)(intptr_t)PICK_CHECK, stick, 0);
+    tick();
+    press(SDLK_RETURN, 0);
+    CHECK(!ck_shown && strstr(notice, "Merged: 0 new"), "copies: Enter merges the copy, and an item deleted here for good stays gone: %s", notice);
+
+    /* F1, then I: an export from the open dialog. A Bitwarden export protected by a file password (one a Bitwarden client
+       made: test/bitwarden/SOURCE.txt) asks for it in the asking box, again after a wrong one; Esc gives up; the right one
+       imports and saves, and the result is shown whole */
+    const char *bw_file[] = {"test/bitwarden/bitwarden-password-protected.json", NULL};
+    if (!access(bw_file[0], R_OK)) {
+        const size_t before_import = json_count(vault_items(&v));
+        picked_file((void *)(intptr_t)PICK_IMPORT, bw_file, 0);
+        tick();
+        CHECK(asking && pending_action == ASK_FILE && strstr(ask_why, "File password of this Bitwarden export"), "import: the file password is asked: %s", ask_why);
+        render();
+        shot("11a-import-file-password");
+        type("wrong"); press(SDLK_RETURN, 0);
+        CHECK(asking && strstr(ask_why, "Wrong file password") && !sec->reprompt.len && json_count(vault_items(&v)) == before_import,
+              "import: a wrong file password asks again: %s", ask_why);
+        press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
+        CHECK(!asking && strstr(notice, "Nothing was imported"), "import: Esc gives up: %s", notice);
+        picked_file((void *)(intptr_t)PICK_IMPORT, bw_file, 0);
+        tick();
+        type("pass"); press(SDLK_RETURN, 0);
+        CHECK(!asking && im_shown && im_ok && strstr(im_text, "Imported 2 new") && strstr(im_text, "behind its file password alone") && !notice[0] &&
+              json_count(vault_items(&v)) == before_import + 2, "import: the right file password imports it, the result shown whole: %s", im_text);
+        render();
+        shot("11b-imported");
+        press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
+        Vault reread;
+        CHECK(!im_shown && vault_open(&reread, vault_path, "pass one", 8, error, sizeof error) && find_item(&reread, "second cipher", NULL),
+              "import: Esc closes the result; the import is saved: %s", error);
+        vault_close(&reread);
+        Json *imported[] = {find_item(&v, "Item name", NULL), find_item(&v, "second cipher", NULL)};
+        for (int i = 0; i < 2; i++) if (imported[i]) vault_purge(&v, imported[i]);
+        CHECK(save() && json_count(vault_items(&v)) == before_import, "import: the two deleted again, for the checks after");
+    } else printf("SKIP import: a protected Bitwarden export: test/bitwarden/bitwarden-password-protected.json is not here (GPL-3.0 test data: test/bitwarden/SOURCE.txt)\n");
+    refresh();
+    press(SDLK_F1, 0);
+    render();
+    shot("12-help");
+    press(SDLK_F1, 0);
+
+    press(SDLK_L, SDL_KMOD_CTRL);
+    CHECK(screen == LOCKED && !unlocked && !sec->search.len, "Ctrl+L locks and forgets the search");
+    shot("7-locked");
+    type("wrong"); press(SDLK_RETURN, 0);
+    CHECK(!unlocked && strstr(notice, "Wrong master password"), "a wrong password is told: %s", notice);
+    type("pass one"); press(SDLK_RETURN, 0);
+    CHECK(unlocked && shown_count == 1, "unlocks again");
+    last_input -= (Uint64)16 * 60000;
+    tick();
+    CHECK(!unlocked && screen == LOCKED, "15 minutes without input locks it");
+
+    /* growing waits after wrong secrets (SPEC.md row 15), on a clock moved here: 5 wrong in a row, then even the right
+       password waits, its end shown on the local clock; after it the right one opens and the count ends */
+    session_clocks(moved_wall, moved_boot);
+    for (int i = 0; i < 5; i++) { type("wrong"); press(SDLK_RETURN, 0); }
+    char end[16];
+    time_t at = (time_t)moved_wall() + 30;
+    struct tm tm;
+    strftime(end, sizeof end, "%H:%M:%S", localtime_r(&at, &tm));
+    CHECK(!unlocked && strstr(notice, "Wrong master password. Wrong 5 times. Next try at ") && strstr(notice, end),
+          "wait: the 5th wrong starts 30 s, its end shown (%s): %s", end, notice);
+    type("pass one"); press(SDLK_RETURN, 0);
+    CHECK(!unlocked && strstr(notice, "Wrong 5 times. Next try at ") && strstr(notice, end) && !strstr(notice, "password"),
+          "wait: the right password waits too: %s", notice);
+    render();
+    shot("7a-wait");
+    moved += 30;
+    type("pass one"); press(SDLK_RETURN, 0);
+    char counter[600];
+    snprintf(counter, sizeof counter, "%s.wait", vault_path);
+    struct stat st;
+    CHECK(unlocked && stat(counter, &st), "wait: 30 s on, the right password opens and ends the count");
+    session_clocks(NULL, NULL);
+    press(SDLK_L, SDL_KMOD_CTRL);
+
+    /* a recovery code: F1 then R makes one and shows it once; on the lock screen Ctrl+R takes it, then a new password */
+    type("pass one"); press(SDLK_RETURN, 0);
+    CHECK(unlocked, "unlocked for the code");
+    press(SDLK_F1, 0);
+    press(SDLK_R, 0);
+    CHECK(asking && !code_shown, "recovery: F1 then R asks the master password first (V19)");
+    render();
+    shot("13a-code-asks-password");
+    type("pass two"); press(SDLK_RETURN, 0);
+    CHECK(asking && !code_shown && strstr(notice, "Wrong master password"), "recovery: a wrong master password makes no code: %s", notice);
+    press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
+    CHECK(!asking && !code_shown, "recovery: Esc gives up asking");
+    press(SDLK_F1, 0);
+    press(SDLK_R, 0);
+    type("pass one"); press(SDLK_RETURN, 0);
+    CHECK(code_shown && strlen(code_text) > 39 && !vault_has_code(&v), "recovery: F1 then R shows a code, not yet in force: %s", notice);
+    press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
+    CHECK(!code_shown && !code_text[0] && !vault_has_code(&v), "recovery: Esc makes no code and wipes the one shown: %s", notice);
+    press(SDLK_F1, 0);
+    press(SDLK_R, 0);
+    type("pass one"); press(SDLK_RETURN, 0);
+    char made[40];
+    snprintf(made, sizeof made, "%.39s", code_text);
+    const char *page[] = {"build/gui-test/page.txt", NULL};
+    picked_file((void *)(intptr_t)PICK_SHEET, page, 0);
+    tick();
+    struct stat ps;
+    FILE *pf = fopen(page[0], "r");
+    char pagetext[VAULT_SHEET_TEXT] = "";
+    size_t pn = pf ? fread(pagetext, 1, sizeof pagetext - 1, pf) : 0;
+    if (pf) fclose(pf);
+    pagetext[pn] = 0;
+    CHECK(code_shown && strstr(pagetext, made) && strstr(pagetext, "passwords.vault") && !stat(page[0], &ps) && (ps.st_mode & 0777) == 0600 &&
+          strstr(notice, "then delete the file"), "recovery: P saves the page to print (owner only), the code still shown: %s", notice);
+    render();
+    shot("13-recovery-code");
+    press(SDLK_RETURN, 0);
+    CHECK(!code_shown && !code_text[0] && vault_has_code(&v), "recovery: Enter (written down) puts it in force: %s", notice);
+    press(SDLK_L, SDL_KMOD_CTRL);
+    press(SDLK_R, SDL_KMOD_CTRL);
+    CHECK(recovering && screen == LOCKED, "recovery: Ctrl+R on the lock screen takes the code");
+    type(made); press(SDLK_RETURN, 0);
+    CHECK(unlocked && renewing && screen == LOCKED, "recovery: the code opens it and a new master password is asked: %s", notice);
+    render();
+    shot("14-new-master-password");
+    type("pass two"); press(SDLK_TAB, 0); type("pass two"); press(SDLK_RETURN, 0);
+    CHECK(unlocked && screen == MAIN && !renewing, "recovery: the new master password is set: %s", notice);
+    press(SDLK_L, SDL_KMOD_CTRL);
+    type("pass two"); press(SDLK_RETURN, 0);
+    CHECK(unlocked, "recovery: the new password opens it: %s", notice);
+    press(SDLK_L, SDL_KMOD_CTRL);
+    press(SDLK_ESCAPE, 0);
+    press(SDLK_ESCAPE, 0);
+    CHECK(!running, "Esc Esc closes");
+    SDL_Quit();
+    if (failures) { printf("gui FAIL %d of %d\n", failures, checks); return 1; }
+    printf("gui PASS %d checks (screenshots in build/gui-shots)\n", checks);
+    return 0;
+}

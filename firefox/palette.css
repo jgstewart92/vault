@@ -1,0 +1,24 @@
+/* Generated from palette.json (GUI 4.0.0) by tools/palette.py. Do not edit: run python3 tools/palette.py. */
+:root {
+  --palette-background: #000000;
+  --palette-recessed: #000000;
+  --palette-surface: #101010;
+  --palette-elevated: #1A1A1A;
+  --palette-hover: #262626;
+  --palette-separator: #333333;
+  --palette-boundary: #7A7A7A;
+  --palette-text: #DFDFDF;
+  --palette-secondary: #AFAFAF;
+  --palette-heading: #F0E442;
+  --palette-reading: #05B496;
+  --palette-structure: #3278CD;
+  --palette-link: #ACD5FD;
+  --palette-focus: #339CFF;
+  --palette-success: #05B496;
+  --palette-warning: #FFC387;
+  --palette-error: #E66E55;
+  --palette-information-fill: #3278CD;
+  --palette-success-fill: #46B982;
+  --palette-warning-fill: #FFAF32;
+  --palette-error-fill: #FA3C3C;
+}

@@ -1,0 +1,26 @@
+/* Generated from palette.json (GUI 4.0.0) by tools/palette.py. Do not edit: run python3 tools/palette.py. */
+#ifndef VAULT_PALETTE_H
+#define VAULT_PALETTE_H
+#define GUI_STANDARD "GUI 4.0.0"
+#define GUI_BACKGROUND 0x000000u
+#define GUI_RECESSED 0x000000u
+#define GUI_SURFACE 0x101010u
+#define GUI_ELEVATED 0x1A1A1Au
+#define GUI_HOVER 0x262626u
+#define GUI_SEPARATOR 0x333333u
+#define GUI_BOUNDARY 0x7A7A7Au
+#define GUI_TEXT 0xDFDFDFu
+#define GUI_SECONDARY 0xAFAFAFu
+#define GUI_HEADING 0xF0E442u
+#define GUI_READING 0x05B496u
+#define GUI_STRUCTURE 0x3278CDu
+#define GUI_LINK 0xACD5FDu
+#define GUI_FOCUS 0x339CFFu
+#define GUI_SUCCESS 0x05B496u
+#define GUI_WARNING 0xFFC387u
+#define GUI_ERROR 0xE66E55u
+#define GUI_INFORMATION_FILL 0x3278CDu
+#define GUI_SUCCESS_FILL 0x46B982u
+#define GUI_WARNING_FILL 0xFFAF32u
+#define GUI_ERROR_FILL 0xFA3C3Cu
+#endif

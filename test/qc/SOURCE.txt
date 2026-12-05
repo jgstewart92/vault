@@ -1,0 +1,4 @@
+135b2e70e93348222347fb8c4fd5b67a76250b4a8843201a40eacaf3d76d2ab6  cases.tsv
+Self-test cases written separately from vault's own tests: cases.tsv, one case a row (its
+id, its class, what it tries, the file it uses, the secret in hex, what vault must do), and the files they use under
+files/. test/qc_cases.c runs them and judges each by its rule column; the line above is cases.tsv's SHA-256.

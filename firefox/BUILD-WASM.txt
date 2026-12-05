@@ -1,0 +1,22 @@
+How core.wasm is built
+
+core.wasm is the vault's C core (vault.c, json.c, tools.c, crypto.c, session.c, nfc.c, selftest.c) with wasm.c, its
+entry points, compiled to WebAssembly for WASI preview 1. The extension loads it in wasi.js, which provides the WASI
+calls it makes over files kept in the extension's storage. It is used where no vault program can run (Firefox for
+Android); on a computer the extension talks to the vault program through native messaging instead.
+
+Toolchain used:
+  clang 21.0.0 from the Android NDK 30.0.16248370 (any clang 18 or newer with the wasm32 target should do)
+  wasi-libc 0+659+2e6fb9d8 (sysroot at /usr/share/wasi-sysroot)
+  compiler-rt 23.1.5 builtins for wasm32-wasip1 (libclang_rt.builtins.a)
+
+Command, from the folder holding the sources:
+
+  clang --target=wasm32-wasip1 --sysroot=/usr/share/wasi-sysroot -std=c2x -D_GNU_SOURCE -O2 -ffp-contract=off \
+      -Wall -Wextra -Werror -I. -nostartfiles -nodefaultlibs -Wl,-z,stack-size=1048576 -mexec-model=reactor \
+      /usr/share/wasi-sysroot/lib/wasm32-wasip1/crt1-reactor.o wasm.c vault.c json.c tools.c crypto.c session.c nfc.c selftest.c \
+      -lc /usr/lib/clang/23/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a -o core.wasm
+
+With the same toolchain the result is byte for byte the core.wasm in the extension: core.wasm.sha256 holds its hash.
+selftest.c takes the files of test/ (the sample vaults and the address table) in with #embed, so the source
+folder keeps them there. No other file in the extension is generated: the JavaScript, HTML and CSS are written as they are.

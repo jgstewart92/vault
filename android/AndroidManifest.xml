@@ -1,0 +1,40 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.jste.vault" android:versionCode="31" android:versionName="0.6.2">
+    <!-- No INTERNET permission: the app cannot reach any network. -->
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36"/>
+    <!-- Fingerprint unlock (Android 9 and up). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <!-- Apps with a launcher entry are visible to Vault (Android 11 and up), so a saved app login takes the app's name. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
+        </intent>
+        <!-- Print services seen (Android 11 and up), so Print a page can say when this device has none. -->
+        <intent>
+            <action android:name="android.printservice.PrintService"/>
+        </intent>
+    </queries>
+    <application android:label="Vault" android:icon="@drawable/icon" android:theme="@style/Vault"
+        android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules" android:extractNativeLibs="false">
+        <activity android:name=".VaultActivity" android:exported="true" android:launchMode="singleTask" android:taskAffinity=""
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".FillActivity" android:exported="false" android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustResize" android:taskAffinity=""
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"/>
+        <service android:name=".FillService" android:label="Vault" android:exported="true"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService"/>
+            </intent-filter>
+        </service>
+        <!-- Clip's 30 s clear of a copied secret, when the app's process is gone by then. -->
+        <receiver android:name=".ClipClear" android:exported="false"/>
+    </application>
+</manifest>

@@ -1,0 +1,81 @@
+# On a standard macOS machine of GitHub's: the C core's tests (ASan, UBSan), then the iPhone app and its AutoFill
+# extension built for the iOS Simulator with no project file, both test programs run inside the simulator, the app
+# installed and launched (ios/build-sim.sh), then Apple's UI tests driving its screens, Face ID, AutoFill in Safari and
+# Files (ios/ui-test.sh). It runs for a push to main and by hand, never for a pull request. It uses no action from a
+# store and no secret; the run's own token is used in its last step alone, to put results/ (logs, screenshots, crash
+# reports) on the branch "ci-apple" (one commit, replaced by each run).
+name: apple
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: apple
+jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: The source
+        shell: bash
+        run: |
+          git init -q -b main .
+          git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          mkdir -p results build
+          { echo "run $GITHUB_RUN_NUMBER, commit $GITHUB_SHA"; echo "start $(date -u +%FT%TZ)"; } > results/run.txt
+          { sw_vers; xcodebuild -version; xcrun --sdk iphonesimulator --show-sdk-version; uname -m; } | tee results/tools.txt
+      - name: The C core's tests
+        id: core
+        shell: bash
+        continue-on-error: true
+        run: |
+          flags="-std=c2x -D_DARWIN_C_SOURCE -O1 -g -ffp-contract=off -Wall -Wextra -Werror -fsanitize=address,undefined -I."
+          cc $flags test/crypto_test.c crypto.c -o build/crypto_test 2>&1 | tee results/core.log
+          ./build/crypto_test 2>&1 | tee -a results/core.log
+          cc $flags test/vault_test.c vault.c json.c tools.c crypto.c session.c nfc.c selftest.c -lm -o build/vault_test 2>&1 | tee -a results/core.log
+          ./build/vault_test 2>&1 | tee -a results/core.log
+      - name: The app on the simulator
+        id: sim
+        shell: bash
+        continue-on-error: true
+        run: sh ios/build-sim.sh build/sim 2>&1 | tee results/sim.log
+      - name: Apple's UI tests on the simulator
+        id: ui
+        shell: bash
+        continue-on-error: true
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen > results/brew.log 2>&1
+          sh ios/ui-test.sh build/ui 2>&1 | tee results/ui.log
+      - name: The results to the branch ci-apple
+        if: always()
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cp build/sim/launch.png build/sim/app-log.txt build/sim/pluginkit.txt build/sim/actool.log results/ 2>/dev/null || true
+          cp build/ui/xcodebuild.log build/ui/xcodebuild2.log results/ 2>/dev/null || true
+          cp -R build/ui/shots results/shots 2>/dev/null || true
+          # crash reports of the app, its extension and the test programs, from the Mac and from the simulators
+          mkdir -p results/crashes
+          (cd && find Library/Logs/DiagnosticReports Library/Developer/CoreSimulator/Devices \
+              \( -name 'Vault*.ips' -o -name 'AutoFill*.ips' -o -name 'vault_test*.ips' -o -name 'crypto_test*.ips' -o -name '*.crash' \) \
+              -exec cp {} "$GITHUB_WORKSPACE/results/crashes/" \;) 2>/dev/null || true
+          { echo "end $(date -u +%FT%TZ)"; echo "core: ${{ steps.core.outcome }}, simulator: ${{ steps.sim.outcome }}, ui: ${{ steps.ui.outcome }}"
+            echo "crash reports: $(ls results/crashes | wc -l | tr -d ' ')"; } >> results/run.txt
+          gzip -f results/xcodebuild*.log || true
+          rm -rf out && mkdir out && cp -R results out/ && cd out
+          git init -q -b ci-apple .
+          git add -f results
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Results of run $GITHUB_RUN_NUMBER" -m "$GITHUB_SHA"
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64)" \
+              push -q -f "https://github.com/$GITHUB_REPOSITORY" ci-apple:ci-apple
+      - name: Red when a check failed
+        if: steps.core.outcome != 'success' || steps.sim.outcome != 'success' || steps.ui.outcome != 'success'
+        shell: bash
+        run: |
+          cat results/run.txt
+          exit 1

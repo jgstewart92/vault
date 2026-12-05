@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <!-- palette exception: the app's icon, a picture on the launcher (the iPhone's is drawn from it by tools/icon.c) -->
+    <path android:fillColor="#181818" android:pathData="M8,2h32a6,6 0 0 1 6,6v32a6,6 0 0 1 -6,6h-32a6,6 0 0 1 -6,-6v-32a6,6 0 0 1 6,-6z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#DFDFDF" android:strokeWidth="4" android:pathData="M16,22v-6a8,8 0 0 1 16,0v6"/>
+    <path android:fillColor="#339CFF" android:pathData="M11,22h26v19h-26z"/>
+    <path android:fillColor="#181818" android:pathData="M22,28h4v8h-4z"/>
+    <!-- end palette exception -->
+</vector>

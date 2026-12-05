@@ -1,0 +1,50 @@
+{
+  "encrypted": false,
+  "folders": [],
+  "items": [
+    {
+      "id": "5b0c1f7e-3a52-4d8e-9c61-2f4a8e7d9b10",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Imported One",
+      "notes": null,
+      "favorite": false,
+      "login": {
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://one.example"
+          }
+        ],
+        "username": "one@example.com",
+        "password": null,
+        "totp": null
+      },
+      "collectionIds": null
+    },
+    {
+      "id": "c7e2a9d4-6f13-4b58-8a20-91d3e5f7c264",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Imported Two",
+      "notes": null,
+      "favorite": false,
+      "login": {
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://two.example"
+          }
+        ],
+        "username": "two@example.com",
+        "password": null,
+        "totp": null
+      },
+      "collectionIds": null
+    }
+  ]
+}

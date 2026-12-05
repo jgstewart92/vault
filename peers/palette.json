@@ -1,0 +1,26 @@
+{
+  "standard": "GUI 4.0.0",
+  "values": {
+    "background": "#000000",
+    "recessed": "#000000",
+    "surface": "#101010",
+    "elevated": "#1A1A1A",
+    "hover": "#262626",
+    "separator": "#333333",
+    "boundary": "#7A7A7A",
+    "text": "#DFDFDF",
+    "secondary": "#AFAFAF",
+    "heading": "#F0E442",
+    "reading": "#05B496",
+    "structure": "#3278CD",
+    "link": "#ACD5FD",
+    "focus": "#339CFF",
+    "success": "#05B496",
+    "warning": "#FFC387",
+    "error": "#E66E55",
+    "information_fill": "#3278CD",
+    "success_fill": "#46B982",
+    "warning_fill": "#FFAF32",
+    "error_fill": "#FA3C3C"
+  }
+}

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from palette.json (GUI 4.0.0) by tools/palette.py. Do not edit: run python3 tools/palette.py. -->
+<resources>
+    <color name="background">#000000</color>
+    <color name="recessed">#000000</color>
+    <color name="surface">#101010</color>
+    <color name="elevated">#1A1A1A</color>
+    <color name="hover">#262626</color>
+    <color name="separator">#333333</color>
+    <color name="boundary">#7A7A7A</color>
+    <color name="text">#DFDFDF</color>
+    <color name="secondary">#AFAFAF</color>
+    <color name="heading">#F0E442</color>
+    <color name="reading">#05B496</color>
+    <color name="structure">#3278CD</color>
+    <color name="link">#ACD5FD</color>
+    <color name="focus">#339CFF</color>
+    <color name="success">#05B496</color>
+    <color name="warning">#FFC387</color>
+    <color name="error">#E66E55</color>
+    <color name="information_fill">#3278CD</color>
+    <color name="success_fill">#46B982</color>
+    <color name="warning_fill">#FFAF32</color>
+    <color name="error_fill">#FA3C3C</color>
+</resources>

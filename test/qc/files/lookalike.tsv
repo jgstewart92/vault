@@ -1,0 +1,74 @@
+# login uri	match (- = default)	page	today (vault 0.5.2)	by the rule	why
+https://bank.test/	-	https://login.bank.test/	yes	yes	a host under the login's host (documented)
+https://bank.test/	-	https://bank.test.evil.test/	no	no	the login's host as the first labels of another site
+https://bank.test/	-	https://evilbank.test/	no	no	a name that ends the same
+https://bank.test/	-	https://bank-test.evil.test/	no	no	the name with a dash, under another site
+https://login.bank.test/	-	https://bank.test/	no	no	the parent of the login's host
+https://login.bank.test/	-	https://evil.login.bank.test/	yes	yes	under the login's host (documented)
+https://www.bank.test/	-	https://bank.test/	yes	yes	a leading www. dropped (documented)
+https://www.bank.test/	-	https://evil.bank.test/	yes	yes	www. dropped, then every host under it (documented)
+https://www.blogspot.com/	-	https://evil.blogspot.com/	yes	yes	www. dropped from a host under a public suffix: every blog under it (no Public Suffix List; Bitwarden: no)
+https://co.uk/	-	https://evil.co.uk/	yes	yes	a login whose host is a public suffix matches everything under it (no Public Suffix List)
+https://alice.github.io/	-	https://bob.github.io/	no	no	siblings under a public suffix
+https://example.co.uk/	-	https://evil.co.uk/	no	no	siblings under a two-level suffix
+https://example.co.uk/	-	https://example.co.uk.evil.test/	no	no	the whole name as labels of another site
+https://apple.com/	-	https://xn--pple-43d.com/	no	no	IDN homograph (Cyrillic a), as the browser reports it (punycode)
+https://apple.com/	-	https://xn--80ak6aa92e.com/	no	no	IDN homograph (every letter Cyrillic), punycode
+https://apple.com/	-	https://аpple.com/	no	no	IDN homograph in Unicode (Cyrillic a)
+https://xn--pple-43d.com/	-	https://apple.com/	no	no	a login saved on the homograph is not the real site's
+https://bücher.example/	-	https://xn--bcher-kva.example/	no	no	a login typed in Unicode does not match its own page as the browser reports it (a missed fill, not a wrong one)
+https://BANK.test/	-	https://bank.test/	yes	yes	host case
+https://bank.test/	-	https://BANK.TEST/x	yes	yes	page host case
+https://bank.test/	-	https://bank.test:8443/	yes	yes	the default rule compares hosts, not ports (documented)
+https://bank.test/	1	https://bank.test:8443/	no	no	the host rule includes the port
+https://bank.test:443/	1	https://bank.test/	yes	yes	the default port dropped
+http://bank.test:80/	1	http://bank.test/	yes	yes	the default port dropped
+https://bank.test/	1	http://bank.test:443/	no	no	port 443 on plain http is not the default
+https://bank.test/	-	http://bank.test/	no	no	an https login offered on the plain-http page of its host (a network attacker serves that page)
+https://bank.test/	1	http://bank.test/	no	no	the host rule: an https login on the plain-http page
+http://bank.test/	-	http://bank.test/	yes	yes	a login saved on http stays usable there
+http://bank.test/	-	https://bank.test/	yes	yes	an http login on the https page (upgrade)
+https://bank.test/	-	file:///bank.test/	no	no	a local file has no host
+https://bank.test/	-	javascript:alert(1)//bank.test	no	no	a javascript address
+https://bank.test/	-	data:text/html,bank.test	no	no	a data address
+https://bank.test/	-	blob:https://bank.test/2f3a	no	no	a blob address (no fill in it)
+androidapp://com.bank	-	https://com.bank/	no	no	an app login is not a site
+https://bank.test/	-	androidapp://bank.test	no	no	an app named like the site is not the site
+androidapp://com.bank	-	androidapp://com.bank	yes	yes	the same app
+androidapp://com.bank	-	androidapp://com.bank.evil	no	no	an app whose name starts the same
+https://bank.test/	-	https://bank.test@evil.test/	no	no	the login's host as the user part
+https://bank.test/	-	https://bank.test:443@evil.test/	no	no	the login's host and port as the user part
+https://bank.test/	-	https://evil.test@bank.test/	yes	yes	the host after the user part is the login's
+https://bank.test/	-	https://user:pass@bank.test/	yes	yes	a user part before the login's host
+https://bank.test/	-	https://evil.test#@bank.test	no	no	the login's host after a fragment
+https://bank.test/	-	https://evil.test?@bank.test	no	no	the login's host after a query
+https://bank.test/	-	https://evil.test/@bank.test	no	no	the login's host in the path
+https://bank.test/	-	https://evil.test/https://bank.test/	no	no	the login's address in the path
+https://bank.test/	-	https://evil.test/?u=https://bank.test	no	no	the login's address in the query
+bank.test/login?next=https://evil.test	-	https://evil.test/	no	no	a login typed without a scheme, another address in its query
+https://bank.test/	-	https://bank.test./	yes	yes	the same name with the root dot
+https://bank.test./	-	https://bank.test/	yes	yes	a login saved with the root dot
+https://bank.test/	-	https://evil.test./bank.test	no	no	the root dot, then the login's host in the path
+https://bank.test	2	https://bank.test.evil.test/	yes	no	starts with, no slash at the end: vault 0.5.6 needs the page's host to end where the start does (outside review V21; Bitwarden takes the raw prefix)
+https://bank.test	2	https://bank.test@evil.test/	yes	no	starts with, no slash at the end, then a user part: vault 0.5.6 needs the page's host to end where the start does (outside review V21; Bitwarden takes the raw prefix)
+https://bank.test/	2	https://bank.test.evil.test/	no	no	starts with, ending in a slash
+https://bank.test/	2	https://bank.test/account	yes	yes	starts with
+https://bank.test/login	3	https://bank.test/login?x=1	no	no	exact
+^https://bank\.test/	4	https://bank.test.evil.test/	no	no	an anchored expression
+^https://bank\.test/	4	https://evil.test/?https://bank.test/	no	no	an anchored expression, the address in the query
+https://accounts.google.com/	-	https://www.youtube.com/	yes	yes	one company's domains (documented group)
+https://accounts.google.com/	-	https://script.google.com/	no	no	other people's scripts under google.com (blocked)
+https://accounts.google.com/	-	https://sites.google.com/	no	no	other people's sites under google.com (blocked)
+https://accounts.google.com/	-	https://evil.script.google.com/	no	no	under the blocked host
+https://google.com/	-	https://googleusercontent.com/	no	no	not in the group
+https://google.com/	-	https://youtube.com.evil.test/	no	no	a group member's name as labels of another site
+https://google.com/	-	https://evilyoutube.com/	no	no	a name that ends like a group member
+https://login.live.com/	-	https://outlook.com/	yes	yes	one company's domains (documented group)
+https://apple.com/	-	https://icloud.com.evil.test/	no	no	a group member's name as labels of another site
+http://192.168.1.1/	-	http://192.168.1.10/	no	no	another address
+http://[::1]:8080/	-	http://[::1]:9090/	yes	yes	the same IPv6 host, another port (default rule)
+http://[::1]/	-	http://[::2]/	no	no	another IPv6 address
+http://localhost/	-	http://localhost:5000/	yes	yes	localhost
+	-	https://bank.test/	no	no	an empty login address
+https://bank.test/	-		no	no	an empty page address
+https://www.lan/	-	https://printer.lan/	no	no	www. is kept when no dot follows: www.lan is a host of its own, not every host in .lan

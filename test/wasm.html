@@ -1,0 +1,52 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>running</title></head>
+<body><pre id="out"></pre>
+<script src="wasi.js"></script>
+<script>
+"use strict";
+const run = (module, files) => new Promise(done => {
+  const worker = new Worker("worker.js");
+  worker.onmessage = e => { worker.terminate(); done(e.data); };
+  worker.postMessage({ module, files });
+});
+const hex = s => Uint8Array.from(s.match(/../g), b => parseInt(b, 16));
+
+// core.wasm's mlkem1024_encaps export, as a page would call it, on the ek of the first ACVP keyGen row; the ciphertext
+// and key go to crypto_test.wasm, which decapsulates them with that row's dk
+async function viaExport() {
+  const ek = hex((await (await fetch("acvp/mlkem1024-keygen.txt")).text()).split(" ")[3]);
+  const fs = Wasi();
+  const { instance } = await WebAssembly.instantiateStreaming(fetch("core.wasm"), fs.imports);
+  const x = instance.exports;
+  fs.use(x.memory);
+  x._initialize();
+  const e = x.vault_alloc(ek.length), c = x.vault_alloc(1568), k = x.vault_alloc(32);
+  new Uint8Array(x.memory.buffer, e, ek.length).set(ek);
+  // memory 0 is writable in WebAssembly: a failed vault_alloc passed on, or a short buffer, must be refused
+  const refused = [[0, 1568, k, 32], [c, 1568, 0, 32], [c, 1567, k, 32], [c, 1568, k, 31]].every((a) => x.mlkem1024_encaps(e, ek.length, ...a) === 0);
+  const ok = refused ? x.mlkem1024_encaps(e, ek.length, c, 1568, k, 32) : 0;
+  const out = new Uint8Array(1600);
+  out.set(new Uint8Array(x.memory.buffer, c, 1568));
+  out.set(new Uint8Array(x.memory.buffer, k, 32), 1568);
+  x.vault_free(e, ek.length); x.vault_free(c, 1568); x.vault_free(k, 32);
+  return { ok, url: URL.createObjectURL(new Blob([out])) };
+}
+
+(async () => {
+  const text = [];
+  const vault = await run("vault_test.wasm", { "test/match_cases.tsv": "match_cases.tsv" });
+  text.push(vault.output, "exit " + vault.code);
+  let made = { ok: 0, url: null };
+  try { made = await viaExport(); } catch (err) { text.push("mlkem export thrown: " + err); }
+  text.push("mlkem1024_encaps export returned " + made.ok);
+  const files = {};
+  for (const f of ["sha3-256", "sha3-512", "shake128", "shake256", "mlkem1024-keygen", "mlkem1024-encaps", "mlkem1024-decaps", "mlkem1024-keycheck"])
+    files["test/acvp/" + f + ".txt"] = "acvp/" + f + ".txt";
+  if (made.url) files["test/mlkem-js.bin"] = made.url;
+  const crypto = await run("crypto_test.wasm", files);
+  text.push(crypto.output, "crypto exit " + crypto.code);
+  document.getElementById("out").textContent = text.join("\n");
+  document.title = "done";
+})();
+</script>
+</body></html>

@@ -1,0 +1,21 @@
+Bitwarden exports for the import checks (test/vault_test.c embeds them; test/cli.sh makes fresh ones).
+
+plain.json                 Invented: a plain Bitwarden JSON export holding every item type (1 login, 2 secure
+                           note, 3 card, 4 identity, 5 SSH key) and field (folders, URIs with each match rule 0-5 and null,
+                           an Android app address, TOTP otpauth with algorithm/digits/period, password history, custom
+                           fields of types 0-3 with linkedId, a passkey in fido2Credentials, reprompt, favorite, notes,
+                           archivedDate). Nothing in it is real.
+protected-pbkdf2.json      plain.json sealed by test/bw_encrypt.sh (the openssl command alone), PBKDF2-SHA256 600,000
+                           iterations, password "correct horse battery".
+protected-argon2id.json    the same, Argon2id 3 passes, 64 MiB, 4 lanes, password "correct horse battery".
+protected-nfd.json         the same, PBKDF2-SHA256 5,000 iterations (Bitwarden's import minimum), password "cafe" + U+0301
+                           + " au lait" (decomposed): vault opens it from "caf" + U+00E9 + " au lait" typed (composed).
+account-restricted.json    Invented: the shape of an account-restricted export ("encrypted": true, no "passwordProtected";
+                           names and fields sealed with the Bitwarden account's key, here placeholder text), as Bitwarden's
+                           types describe it (libs/tools/export-vault-core bitwarden-json-export-types.ts
+                           BitwardenEncryptedIndividualJsonExport). Refused with how to export again.
+
+Not included: an export made by a Bitwarden client, from Bitwarden's own test data (bitwarden/clients,
+libs/importer/src/importers/spec-data/bitwarden-json/password-protected.json.ts, GPL-3.0). Put it here as
+bitwarden-password-protected.json (the object literal written as JSON) and the checks that use it run; without it they
+say so and skip.

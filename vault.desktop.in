@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Vault
+Comment=Passwords in one local file, no network
+Exec=@BIN@
+Icon=dialog-password
+Terminal=false
+Categories=Utility;Security;
+StartupWMClass=vault

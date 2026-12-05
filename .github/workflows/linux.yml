@@ -1,0 +1,72 @@
+# make check on Linux: every test of the core, the terminal program, the window (headless), the Android app's source
+# checks, the Firefox extension in a headless offline Firefox, the reproducible-build compare and the planted faults.
+# It runs in an Arch Linux container (SDL3, the WebAssembly C library and a current GCC come packaged there) for a push
+# to main and by hand, never for a pull request. It uses no action from a store and no secret; the run's own token is
+# used in its last step alone, to put results/ on the branch "ci-linux" (one commit, replaced by each run).
+name: linux
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: linux
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container:
+      image: archlinux:latest
+      # LeakSanitizer needs ptrace
+      options: --cap-add SYS_PTRACE
+    steps:
+      - name: Tools
+        shell: bash
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git sdl3 freetype2 fontconfig openssl argon2 jq python firefox \
+              clang lld wasi-libc wasi-compiler-rt jdk17-openjdk libarchive > /tmp/pacman.log 2>&1 || { tail -n 50 /tmp/pacman.log; exit 1; }
+          useradd -m build
+      - name: The source
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git init -q -b main .
+          git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          mkdir -p results
+          { echo "run $GITHUB_RUN_NUMBER, commit $GITHUB_SHA"; echo "start $(date -u +%FT%TZ)"; } > results/run.txt
+          { uname -srm; gcc --version | head -n 1; clang --version | head -n 1; firefox --version; java -version 2>&1 | head -n 1; } | tee results/tools.txt
+          chown -R build: .
+      - name: make check
+        id: check
+        shell: bash
+        continue-on-error: true
+        # as an ordinary user: Firefox will not run as root. The WebAssembly core is built with Arch's clang.
+        run: |
+          su build -c "cd '$PWD' && export JAVA_HOME=/usr/lib/jvm/java-17-openjdk CTG='$PWD/peers/ctg' UI='$PWD/peers/ui' && \
+              make check NDK_BIN=/usr/bin PALETTE_JSON=peers/palette.json" > results/check.log 2>&1
+      - name: The results to the branch ci-linux
+        if: always()
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          { echo "end $(date -u +%FT%TZ)"; echo "make check: ${{ steps.check.outcome }}"; grep -E 'PASS|FAIL|SKIP' results/check.log | tail -n 60; } >> results/run.txt
+          # what a crash leaves: sanitizer reports and the tests' own logs under build/
+          find build -maxdepth 2 \( -name '*.log' -o -name '*.out' -o -name 'asan*' -o -name 'core*' \) -size -20M -exec cp --parents {} results/ \; 2>/dev/null || true
+          coredumpctl list > results/coredumps.txt 2>&1 || true
+          gzip -f results/check.log || true
+          rm -rf out && mkdir out && cp -R results out/ && cd out
+          git init -q -b ci-linux .
+          git add -f results
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Results of run $GITHUB_RUN_NUMBER" -m "$GITHUB_SHA"
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+              push -q -f "https://github.com/$GITHUB_REPOSITORY" ci-linux:ci-linux
+      - name: Red when a check failed
+        if: steps.check.outcome != 'success'
+        shell: bash
+        run: |
+          cat results/run.txt
+          exit 1

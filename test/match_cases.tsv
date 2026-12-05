@@ -1,0 +1,40 @@
+# login uri	match (- = default, base domain)	page	bitwarden	why	vault (ours, where it differs: why)
+https://alice.github.io/	-	https://bob.github.io/	no	github.io is a public suffix (PSL private section): different owners	no
+https://myapp.herokuapp.com/	-	https://evil.herokuapp.com/login	no	herokuapp.com is a PSL suffix	no
+https://site.blogspot.com/	-	https://evil.blogspot.com/	no	blogspot.com is a PSL suffix	no
+https://shop.netlify.app/	-	https://phish.netlify.app/	no	netlify.app is a PSL suffix	no
+https://app.pages.dev/	-	https://other.pages.dev/	no	pages.dev is a PSL suffix	no
+https://bucket.s3.amazonaws.com/	-	https://evil.s3.amazonaws.com/	no	s3.amazonaws.com is a PSL suffix	no
+https://portal.nhs.uk/	-	https://other.nhs.uk/	no	nhs.uk is a PSL suffix	no
+https://canada-tax.gc.ca/	-	https://other.gc.ca/	no	gc.ca is a PSL suffix	no
+https://kent.sch.uk/	-	https://other.sch.uk/	no	sch.uk: *.sch.uk entries	no
+https://www.example.gob.mx/	-	https://evil.gob.mx/	no	gob.mx is a PSL suffix	no
+https://shop.example.co.uk/	-	https://www.example.co.uk/	yes	same registrable domain	no (no PSL: a sibling host is not matched (save example.co.uk to match both))
+https://shop.example.co.uk/	-	https://other.co.uk/	no	different registrable domains	no
+https://example.com.au/	-	https://www.example.com.au/	yes	same registrable domain	yes
+https://login.example.com/	-	https://www.example.com/	yes	base domain match	no (no PSL: a sibling host is not matched (save example.com to match both))
+example.com	-	https://www.example.com/x	yes	scheme-less login URI	yes
+https://accounts.google.com/	-	https://www.youtube.com/	yes	global equivalent domains (BW reference: Google group holds youtube.com, google.com, gmail.com)	yes
+http://10.0.0.10:8080/	-	http://10.0.0.10:9090/	yes	IP: base domain is the whole address, ports ignored	yes
+http://localhost:3000/	-	http://localhost:4000/	yes	localhost: every localhost page	yes
+https://app.example.com:8443/	1	https://app.example.com/	no	host rule includes the port	no
+https://app.example.com:8443/	1	https://app.example.com:8443/login	yes	host and port equal	yes
+https://portal.example.com/team/	2	https://portal.example.com/team/page	yes	starts with	yes
+https://portal.example.com/team/	2	https://PORTAL.example.com/team/page	no	starts with is a raw case-sensitive prefix (BW reference)	no
+https://exact.example.com/sign-in?step=1	3	https://exact.example.com/sign-in?step=1	yes	exact	yes
+https://exact.example.com/sign-in?step=1	3	https://exact.example.com/sign-in?step=2	no	exact	no
+^https://([a-z]+\.)?regex\.example\.org/u/\d+$	4	https://www.regex.example.org/u/42	yes	JavaScript RegExp, flag i: \d is a digit	yes
+^https://regex\.example\.org/(?:a|b)/	4	https://regex.example.org/a/	yes	JavaScript non-capturing group	yes
+https://never.example.net/	5	https://never.example.net/	no	never	no
+https://example.com:443/	1	https://example.com/	yes	host drops the default port	yes
+https://google.com/	-	https://script.google.com/	no	DomainMatchBlacklist: google.com does not match script.google.com	no
+http://nas/	-	http://nas/	no	single-label host: no base domain	yes (the same host matches itself)
+https://EXACT.example.com/a	3	https://exact.example.com/a	no	exact is a raw case-sensitive compare	no
+https://example.com/	-	https://notexample.com/	no	a different site whose name ends the same	no
+https://bank.test/	-	http://bank.test/	yes	an https login on the plain-http page of its host	no: whoever sits on the network between serves that page
+https://bank.test/	1	http://bank.test/	yes	the host rule: an https login on the plain-http page (default ports dropped)	no: the same
+https://bank.example.test	2	https://bank.example.test.evil.test/login	yes	starts with: a raw prefix (BW reference)	no: a start that ends inside the host name needs the page's host to end there
+https://evil.test\@bank.example.test/	-	https://bank.example.test/	no	a browser reads \ as /: the host is evil.test	no
+https://a@b@example.com/	-	https://example.com/	yes	the userinfo ends at the last @ (WHATWG)	yes
+https://bank.example.test:84	2	https://bank.example.test:8443/login	yes	starts with: a raw prefix (BW reference)	no: a start that ends inside the port needs the page's port to end there
+https://bank.example.test:84	2	https://bank.example.test:84/login	yes	starts with	yes

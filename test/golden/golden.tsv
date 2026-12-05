@@ -1,0 +1,12 @@
+# The vault files in this folder, as data: four format 1 files and one of format 2, made once with made-up contents and a
+# small key setting (m 1024 KiB, t 3, p 4). password_hex: the UTF-8 bytes of the master password as typed.
+# other_form_hex: the same password in its other normalization form, which opens the file too: v1-latin's decomposed
+# (keyed in NFC), and v1-typed's composed (keyed from the decomposed bytes before NFC; it opens through the NFD try). Contents: every item's type, name,
+# folder and fields; ids, dates and other members are what the file holds.
+# recovery_code: format 2 files only, as written (it opens the file without the master password).
+file	password_hex	other_form_hex	recovery_code	contents
+v1-plain.vault	676f6c64656e206f6e65			folder "Work"; login "Alpha" in folder Work: username alpha@example.com, password golden-alpha-1, one uri https://alpha.example (match null); login "Beta": username beta, password golden-beta-2, uri https://beta.example/login (match null); login "Gamma": username gamma, password golden-gamma-3, uri androidapp://com.example.gamma (match null); note "A note": notes "Line one\nLine two: café" (a line feed; the last letter U+00E9)
+v1-latin.vault	4772c3bcc39f652c204ac3bc7267656e20e29895	477275cc88c39f652c204a75cc887267656e20e29895		login "Only": username only, password golden-only, uri https://only.example (match null)
+v1-scripts.vault	d0bfd0b0d180d0bed0bbd18c20cebacf89ceb4ceb9cebacf8ccf8220e5af86e7a08120f09f9491			login "Only": username only, password golden-only, uri https://only.example (match null)
+v1-typed.vault	63616665cc8120637265cc806d65	636166c3a9206372c3a86d65		login "Only": username only, password golden-only, uri https://only.example (match null)
+v2-code.vault	676f6c64656e207632		0410-6105-0R3G-G28A-1C60-T3GF-208H-4VM8	format 2; login "Only": username only, password golden-only, uri https://only.example (match null)

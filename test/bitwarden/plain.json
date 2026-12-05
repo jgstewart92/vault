@@ -1,0 +1,255 @@
+{
+  "encrypted": false,
+  "folders": [
+    {
+      "id": "5f0a6a2e-9c1b-4d3e-8f70-1a2b3c4d5e01",
+      "name": "Money"
+    },
+    {
+      "id": "5f0a6a2e-9c1b-4d3e-8f70-1a2b3c4d5e02",
+      "name": "Café ☕ & \"quotes\""
+    }
+  ],
+  "items": [
+    {
+      "passwordHistory": [
+        {
+          "lastUsedDate": "2026-03-02T10:11:12.345Z",
+          "password": "older-pa55!"
+        },
+        {
+          "lastUsedDate": "2025-12-24T08:00:00.000Z",
+          "password": "oldest \\ back\"slash"
+        }
+      ],
+      "revisionDate": "2026-04-01T09:30:00.123Z",
+      "creationDate": "2024-07-15T14:20:31.000Z",
+      "deletedDate": null,
+      "archivedDate": null,
+      "id": "0b9e2c1d-6a4f-4e8b-9c3d-2e1f0a9b8c01",
+      "organizationId": null,
+      "folderId": "5f0a6a2e-9c1b-4d3e-8f70-1a2b3c4d5e01",
+      "type": 1,
+      "reprompt": 1,
+      "name": "Example Bank",
+      "notes": "Branch: 12 Elm St.\nPhone banking PIN is not here.",
+      "favorite": true,
+      "fields": [
+        {
+          "name": "Customer number",
+          "value": "C-0042-77",
+          "type": 0,
+          "linkedId": null
+        },
+        {
+          "name": "Security answer",
+          "value": "a blue über-kettle",
+          "type": 1,
+          "linkedId": null
+        },
+        {
+          "name": "Paperless",
+          "value": "true",
+          "type": 2,
+          "linkedId": null
+        },
+        {
+          "name": "Login name (linked)",
+          "value": null,
+          "type": 3,
+          "linkedId": 100
+        }
+      ],
+      "login": {
+        "fido2Credentials": [
+          {
+            "credentialId": "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
+            "keyType": "public-key",
+            "keyAlgorithm": "ECDSA",
+            "keyCurve": "P-256",
+            "keyValue": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMAoAoGCCqGSM49AwEHoUQDQgAEMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUP==",
+            "rpId": "bank.example.test",
+            "userHandle": "dXNlci1oYW5kbGUtbWFkZS11cA==",
+            "userName": "saver@example.test",
+            "counter": "7",
+            "rpName": "Example Bank",
+            "userDisplayName": "A. Saver",
+            "discoverable": "true",
+            "creationDate": "2026-01-05T12:00:00.000Z"
+          }
+        ],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://bank.example.test/login"
+          },
+          {
+            "match": 0,
+            "uri": "https://example.test"
+          },
+          {
+            "match": 1,
+            "uri": "https://bank.example.test:8443"
+          },
+          {
+            "match": 2,
+            "uri": "https://bank.example.test/app/"
+          },
+          {
+            "match": 3,
+            "uri": "https://bank.example.test/login?step=1"
+          },
+          {
+            "match": 4,
+            "uri": "^https://(www\\.)?bank\\.example\\.test/"
+          },
+          {
+            "match": 5,
+            "uri": "https://never.example.test"
+          },
+          {
+            "match": null,
+            "uri": "androidapp://test.example.bank"
+          }
+        ],
+        "username": "saver@example.test",
+        "password": "p@ss w0rd! éè 🔑",
+        "passwordRevisionDate": "2026-03-02T10:11:12.345Z",
+        "totp": "otpauth://totp/Example%20Bank:saver?secret=JBSWY3DPEHPK3PXP&issuer=Example%20Bank&algorithm=SHA256&digits=8&period=60"
+      },
+      "collectionIds": null
+    },
+    {
+      "passwordHistory": null,
+      "revisionDate": "2026-02-10T07:00:00.000Z",
+      "creationDate": "2026-02-10T07:00:00.000Z",
+      "deletedDate": null,
+      "id": "0b9e2c1d-6a4f-4e8b-9c3d-2e1f0a9b8c02",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Mail",
+      "notes": null,
+      "favorite": false,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://mail.example.test"
+          }
+        ],
+        "username": "me@example.test",
+        "password": "mail,pass",
+        "totp": "JBSWY3DPEHPK3PXP"
+      },
+      "collectionIds": null
+    },
+    {
+      "passwordHistory": null,
+      "revisionDate": "2026-01-20T18:45:00.000Z",
+      "creationDate": "2025-11-02T09:00:00.000Z",
+      "deletedDate": null,
+      "id": "0b9e2c1d-6a4f-4e8b-9c3d-2e1f0a9b8c03",
+      "organizationId": null,
+      "folderId": "5f0a6a2e-9c1b-4d3e-8f70-1a2b3c4d5e02",
+      "type": 2,
+      "reprompt": 0,
+      "name": "Wifi at home",
+      "notes": "SSID: tiger-net\nPassword: stripes and dots\n\ttabbed line §",
+      "favorite": true,
+      "secureNote": {
+        "type": 0
+      },
+      "collectionIds": null
+    },
+    {
+      "passwordHistory": null,
+      "revisionDate": "2026-05-05T05:05:05.005Z",
+      "creationDate": "2026-05-05T05:05:05.005Z",
+      "deletedDate": null,
+      "id": "0b9e2c1d-6a4f-4e8b-9c3d-2e1f0a9b8c04",
+      "organizationId": null,
+      "folderId": "5f0a6a2e-9c1b-4d3e-8f70-1a2b3c4d5e01",
+      "type": 3,
+      "reprompt": 1,
+      "name": "Made-up Visa",
+      "notes": "Not a real card.",
+      "favorite": false,
+      "fields": [
+        {
+          "name": "Bank phone",
+          "value": "+1 555 0100",
+          "type": 0,
+          "linkedId": null
+        }
+      ],
+      "card": {
+        "cardholderName": "A Saver",
+        "brand": "Visa",
+        "number": "4111111111111111",
+        "expMonth": "7",
+        "expYear": "2031",
+        "code": "123"
+      },
+      "collectionIds": null
+    },
+    {
+      "passwordHistory": null,
+      "revisionDate": "2026-06-06T06:06:06.006Z",
+      "creationDate": "2026-06-06T06:06:06.006Z",
+      "deletedDate": null,
+      "id": "0b9e2c1d-6a4f-4e8b-9c3d-2e1f0a9b8c05",
+      "organizationId": null,
+      "folderId": null,
+      "type": 4,
+      "reprompt": 0,
+      "name": "Me (made up)",
+      "notes": null,
+      "favorite": false,
+      "identity": {
+        "title": "Mx",
+        "firstName": "Alex",
+        "middleName": "Q",
+        "lastName": "Saver",
+        "address1": "12 Elm St",
+        "address2": "Apt 3",
+        "address3": "c/o Nobody",
+        "city": "Springfield",
+        "state": "XX",
+        "postalCode": "00000",
+        "country": "US",
+        "company": "Example Co",
+        "email": "alex@example.test",
+        "phone": "+1 555 0101",
+        "ssn": "000-00-0000",
+        "username": "asaver",
+        "passportNumber": "X0000000",
+        "licenseNumber": "D000-0000-0000"
+      },
+      "collectionIds": null
+    },
+    {
+      "passwordHistory": null,
+      "revisionDate": "2026-07-07T07:07:07.007Z",
+      "creationDate": "2026-07-07T07:07:07.007Z",
+      "deletedDate": null,
+      "archivedDate": "2026-08-01T00:00:00.000Z",
+      "id": "0b9e2c1d-6a4f-4e8b-9c3d-2e1f0a9b8c06",
+      "organizationId": null,
+      "folderId": null,
+      "type": 5,
+      "reprompt": 0,
+      "name": "Build server key (made up)",
+      "notes": "An SSH key item, archived in Bitwarden",
+      "favorite": false,
+      "sshKey": {
+        "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMA\n-----END OPENSSH PRIVATE KEY-----\n",
+        "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUP",
+        "keyFingerprint": "SHA256:MADEUPMADEUPMADEUPMADEUPMADEUPMADEUPMADEUPM"
+      },
+      "collectionIds": null
+    }
+  ]
+}

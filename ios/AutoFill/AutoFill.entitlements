@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- AutoFill: the app provides passwords to iOS's AutoFill through its extension. -->
+	<key>com.apple.developer.authentication-services.autofill-credential-provider</key>
+	<true/>
+	<!-- The vault file, in a container the app and the extension share. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.org.jste.vault</string>
+	</array>
+	<!-- The kept key: the first (only) group is where Keychain.m's items go, the same for both. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)org.jste.vault.shared</string>
+	</array>
+	<!-- Files unreadable while the device is locked. -->
+	<key>com.apple.developer.default-data-protection</key>
+	<string>NSFileProtectionComplete</string>
+</dict>
+</plist>
