@@ -17,7 +17,8 @@
    wrote (another generation, or other bytes) merges that file's items in first. */
 #include "json.h"
 
-enum { VAULT_MEMORY_KIB = 262144, VAULT_PASSES = 3, VAULT_LANES = 4 };   /* 256 MiB: about 0.4 s on an x86-64 desktop; between RFC 9106's two recommended settings */
+enum { VAULT_MEMORY_KIB = 262144, VAULT_PASSES = 3, VAULT_LANES = 4 };   /* 256 MiB: about 0.15 s parallel on an x86-64 desktop */
+enum { VAULT_PAD_STEP = 16384 };   /* Format 4: sealed JSON padded with trailing spaces to multiples of 16 KiB */
 enum { ITEM_LOGIN = 1, ITEM_NOTE = 2, ITEM_CARD = 3, ITEM_IDENTITY = 4 };
 /* A new master password is at most this many bytes, so every app of vault takes it whole: a terminal reads at most 4095
    bytes a line, the window's field 8191 (a chosen size under both). A vault keyed with a longer one still opens
@@ -29,9 +30,18 @@ typedef struct {
     uint8_t enc[32], check[16];
     uint8_t salt[16];
     uint32_t memory_kib, passes, lanes;
-    uint8_t data[32];              /* format 2: the data key the slots wrap; enc comes from it */
-    uint32_t kind;                 /* format 2: the slot opened (1 the master password, 2 the recovery code) */
+    uint8_t data[32];              /* format 2/4: the data key the slots wrap; enc comes from it */
+    uint32_t kind;                 /* slot opened: 1 password, 2 legacy code, 3 PQ ML-KEM code, 4 password+keyfile */
+    bool has_keyfile;
+    uint8_t keyfile[32];           /* BLAKE2b-256("vault keyfile", file bytes) when has_keyfile */
+    uint8_t *pq_dk;                /* only while opened by kind 3 (in key_arena, wiped at close or passwd) */
 } VaultKeys;
+
+typedef struct {
+    uint32_t memory_kib, passes, lanes;
+    uint8_t salt[16];
+    uint8_t ek[1568];              /* ML-KEM-1024 public encapsulation key (FIPS 203) */
+} VaultPqSlot;
 
 typedef struct {
     char path[4096];
@@ -41,12 +51,13 @@ typedef struct {
     uint64_t generation;   /* of the file this was read from or last saved as */
     int64_t saved;
     char note[512];        /* what opening had to do (a backup used, a damaged file set aside) */
-    int format;            /* 1, or 2 once a recovery code is made (FORMAT.md) */
-    uint32_t slot_count;   /* format 2: its key slots as written (nothing secret in them) */
-    uint8_t slots[8][120];
+    int format;            /* 4 (unified key slots); legacy 1 and 2 still open */
+    uint32_t slot_count;   /* format 2/4: number of key slots */
+    uint8_t *slots_raw;    /* format 2/4: raw key slot bytes as written (nothing secret in them) */
+    size_t slots_bytes;
     bool slots_changed;    /* this copy is putting a new master password or code in force: its slots win at that save */
     bool by_code;          /* opened with the recovery code: a new master password is due */
-    VaultKeys *code_keys;  /* a new recovery code shown and not yet in force (vault_code_keep), in key_arena */
+    VaultPqSlot *code_pending;   /* a new PQ recovery code shown and not yet in force (vault_code_keep), in key_arena */
     bool code_waiting;
     uint8_t trailer[32];   /* the checksum ending the file this was read from or last saved as: a save that finds another
                               there (whatever its generation) brings it in first */
@@ -61,15 +72,57 @@ typedef struct {
 bool vault_create(Vault *v, const char *path, const char *password, size_t password_size, char *error, size_t error_size);
 bool vault_create_with(Vault *v, const char *path, const char *password, size_t password_size, uint32_t memory_kib,
                        char *error, size_t error_size);   /* a smaller key setting: samples and tests */
+bool vault_create_kf(Vault *v, const char *path, const char *password, size_t password_size, const char *keyfile,
+                     uint32_t memory_kib, char *error, size_t error_size);
 bool vault_open(Vault *v, const char *path, const char *password, size_t password_size, char *error, size_t error_size);
+bool vault_open_kf(Vault *v, const char *path, const char *password, size_t password_size, const char *keyfile,
+                   char *error, size_t error_size);
 bool vault_save(Vault *v, char *error, size_t error_size);
 /* Opened to be read (another vault a merge brings in): nothing is written beside it, not even a repair; never saved. */
 bool vault_open_readonly(Vault *v, const char *path, const char *password, size_t password_size, char *error, size_t error_size);
+bool vault_open_readonly_kf(Vault *v, const char *path, const char *password, size_t password_size, const char *keyfile,
+                            char *error, size_t error_size);
 /* This program's file for a whole write before it is renamed over path (PATH.new-PID). */
 void vault_fresh_name(const char *path, char *out, size_t size);
 bool vault_change_password(Vault *v, const char *password, size_t password_size, uint32_t memory_kib, char *error, size_t error_size);
+bool vault_change_password_kf(Vault *v, const char *password, size_t password_size, const char *keyfile, uint32_t memory_kib,
+                              char *error, size_t error_size);
 void vault_close(Vault *v);   /* wipes the keys and every byte of the contents */
-bool vault_verify(Vault *v, const char *password, size_t password_size);   /* the master password again (0.4 s) */
+bool vault_verify(Vault *v, const char *password, size_t password_size);   /* the master password again (reuses active keyfile if any) */
+bool vault_verify_kf(Vault *v, const char *password, size_t password_size, const char *keyfile);
+/* Optional 256-bit keyfile: vault_keyfile_make writes 32 random bytes (0600, refuses overwrite); vault_keyfile_hash
+   derives a 32-byte secret from any non-empty keyfile (up to 16 MiB) for Argon2id's secret parameter. */
+bool vault_keyfile_make(const char *path, char *error, size_t error_size);
+bool vault_keyfile_hash(const char *path, uint8_t out[32], char *error, size_t error_size);
+bool vault_has_keyfile(const Vault *v);
+/* The least a new master password must be (THREATS.md): at least VAULT_PASSWORD_LEAST characters
+   (Unicode characters of its NFC, not bytes), and not mostly one character repeated or a straight run (abcd, 4321,
+   qwerty). True when it is. Else false, and said holds the line to show: the refusal for a new one (opened false), or
+   the suggestion once a vault opened with it (opened true; such a vault still opens). Create and every change of the
+   master password ask it; session_open adds the suggestion to v->note. */
+enum { VAULT_PASSWORD_LEAST = 12 };
+bool vault_password_ok(const char *password, size_t password_size, bool opened, char *said, size_t said_size);
+/* Offline password health flags for stored logins: checked locally against length, runs, embedded top-10k leaked list,
+   and cross-login reuse. */
+enum {
+    VAULT_HEALTH_OK     = 0,
+    VAULT_HEALTH_SHORT  = 1u << 0,
+    VAULT_HEALTH_RUN    = 1u << 1,
+    VAULT_HEALTH_LEAKED = 1u << 2,
+    VAULT_HEALTH_REUSED = 1u << 3
+};
+unsigned vault_password_flags(const char *password, size_t password_size);
+typedef struct {
+    size_t logins;       /* active (non-trashed) logins with a non-empty password */
+    size_t healthy;      /* logins with VAULT_HEALTH_OK */
+    size_t leaked;       /* logins matching the embedded top-10k leaked blocklist */
+    size_t weak;         /* logins with VAULT_HEALTH_SHORT or VAULT_HEALTH_RUN */
+    size_t reused;       /* logins sharing an exact password with >= 1 other active login */
+    size_t reuse_groups; /* distinct passwords shared by >= 2 active logins */
+} VaultAuditSummary;
+/* Runs an offline password health audit over active (non-trashed) logins. Never writes any plaintext password or
+   substring into summary or out_json; reuse comparison uses ephemeral keyed BLAKE2b-256 wiped before return. */
+bool vault_audit(Vault *v, Arena *a, VaultAuditSummary *summary, Json **out_json);
 /* The vault's key, for a device to keep where only its owner reaches it (iOS: the Keychain behind Face ID), and to
    open with later without the master password or the key derivation (an AutoFill extension has too little memory for
    it). A kept key stops opening the vault once its master password changes. No key is given out while the vault was
@@ -78,15 +131,15 @@ enum { VAULT_KEY_BYTES = 60 };   /* Argon2id's output, the salt, memory KiB, pas
 void vault_key(const Vault *v, uint8_t out[VAULT_KEY_BYTES]);
 bool vault_open_key(Vault *v, const char *path, const uint8_t key[VAULT_KEY_BYTES], char *error, size_t error_size);
 
-/* A recovery code: a second way in when the master password is forgotten (format 2, FORMAT.md). Its text, as shown:
-   eight groups of four characters joined by "-" (VAULT_CODE_TEXT bytes with the end). */
-enum { VAULT_CODE_TEXT = 40 };
-/* Opens with the recovery code instead of the master password; then v->by_code: a new master password is due. */
+/* A recovery code: a second way in when the master password is forgotten (format 4 PQ ML-KEM-1024, 256-bit secret,
+   survives master password changes; legacy format 2 32-character codes still open). Its text, as shown:
+   fourteen groups of four characters joined by "-" (VAULT_CODE_TEXT = 70 bytes with the end). */
+enum { VAULT_CODE_TEXT = 70 };
+/* Opens with the recovery code instead of the master password (56-char PQ or legacy 32-char); then v->by_code. */
 bool vault_open_code(Vault *v, const char *path, const char *code, char *error, size_t error_size);
-/* A new recovery code from 18 random bytes (NULL: the system's): its text to show, nothing written yet. It takes
-   effect only by vault_code_keep, once its owner has it written down, so the code its owner holds keeps working until
-   they have seen the new one. memory_kib 0: vault's own setting. */
-bool vault_code_new(Vault *v, const uint8_t *random18, uint32_t memory_kib, char text[VAULT_CODE_TEXT], char *error, size_t error_size);
+/* A new 256-bit post-quantum recovery code from 32 random bytes (NULL: the system's): its text to show, nothing
+   written yet. It takes effect only by vault_code_keep, once its owner has it written down. memory_kib 0: default. */
+bool vault_code_new(Vault *v, const uint8_t *random32, uint32_t memory_kib, char text[VAULT_CODE_TEXT], char *error, size_t error_size);
 /* The code from vault_code_new put in force and saved: a new data key, the master password's slot wrapped again, the
    code's slot; a code made before stops opening the vault (its backups keep it). A format 1 vault becomes format 2. On
    success error is empty, or says what went wrong after the code was in force. On failure the code still waits. */

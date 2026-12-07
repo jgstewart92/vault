@@ -78,6 +78,20 @@ char *arena_strndup(Arena *a, const char *s, size_t n)
     return p;
 }
 
+static size_t page_round(size_t size)
+{
+    if (!size) return 4096;
+    return (size + 4095) & ~(size_t)4095;
+}
+
+void *secret_alloc(size_t size) { return map_locked(page_round(size)); }
+
+void secret_free(void *p, size_t size)
+{
+    if (!p) return;
+    unmap(p, page_round(size));
+}
+
 void arena_wipe(Arena *a)
 {
     while (a->head) {
@@ -94,11 +108,15 @@ void buf_add(Buf *b, const void *data, size_t size)
 {
     if (b->failed) return;
     if (b->size + size + 1 > b->room) {
-        size_t room = b->room ? b->room : 256;
+        size_t room = b->room ? b->room : (b->secret ? 4096 : 256);
         while (room < b->size + size + 1) room *= 2;
-        char *more = malloc(room);
+        char *more = b->secret ? secret_alloc(room) : malloc(room);
         if (!more) { b->failed = true; return; }
-        if (b->data) { memcpy(more, b->data, b->size); wipe(b->data, b->room); free(b->data); }
+        if (b->data) {
+            memcpy(more, b->data, b->size);
+            if (b->secret) secret_free(b->data, b->room);
+            else { wipe(b->data, b->room); free(b->data); }
+        }
         b->data = more; b->room = room;
     }
     if (size) memcpy(b->data + b->size, data, size);
@@ -110,7 +128,10 @@ void buf_str(Buf *b, const char *s) { buf_add(b, s, strlen(s)); }
 
 void buf_free(Buf *b)
 {
-    if (b->data) { wipe(b->data, b->room); free(b->data); }
+    if (b->data) {
+        if (b->secret) secret_free(b->data, b->room);
+        else { wipe(b->data, b->room); free(b->data); }
+    }
     *b = (Buf){0};
 }
 

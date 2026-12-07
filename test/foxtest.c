@@ -501,10 +501,9 @@ int main(int argc, char **argv)
             CHECK(done && pass && strstr(out, "\nexit 0"), "the core as WebAssembly passes its tests in Firefox: %s", pass ? "" : out ? out : "no output");
             if (pass) printf("  WebAssembly in Firefox: %.*s\n", (int)strcspn(pass, "\n"), pass);
             const char *cpass = out ? strstr(out, "crypto PASS") : NULL;
-            CHECK(done && cpass && strstr(out, "\ncrypto exit 0") && strstr(out, "mlkem1024_encaps export returned 1") &&
-                  strstr(out, "mlkem: the core.wasm export's encapsulation decapsulates to its key"),
-                  "the crypto vectors pass as WebAssembly in Firefox, and core.wasm's ML-KEM export encapsulates: %s", cpass ? "" : out ? out : "no output");
-            if (cpass) printf("  WebAssembly in Firefox: %.*s; core.wasm's mlkem1024_encaps decapsulates\n", (int)strcspn(cpass, "\n"), cpass);
+            CHECK(done && cpass && strstr(out, "\ncrypto exit 0") && strstr(out, "core.wasm exports clean: 1"),
+                  "the crypto vectors pass as WebAssembly in Firefox, and core.wasm exports only vault_* symbols: %s", cpass ? "" : out ? out : "no output");
+            if (cpass) printf("  WebAssembly in Firefox: %.*s; core.wasm exports clean\n", (int)strcspn(cpass, "\n"), cpass);
             free(out);
         }
         buf_str(&p, packed ? ",\"temporary\":false}" : ",\"temporary\":true}");
@@ -644,6 +643,11 @@ int main(int argc, char **argv)
         CHECK(moved_fields && !*moved_fields, "and the other site's fields stay empty: %s", moved_fields ? moved_fields : "no answer");
         free(moved_fields);
         switch_to(popup_handle);
+        CHECK(wait_for("const b = document.getElementById('status-bar'); return !!b && b.textContent.includes('Format 4');"),
+              "popup shows Format 4 status badge");
+        run("document.getElementById('health-btn').click(); return 'clicked';");
+        CHECK(wait_for("const p = document.getElementById('health-panel'); return !!p && !p.hidden && p.textContent.includes('need attention') && !p.textContent.includes('spa-pass-7$');"),
+              "popup Health button opens offline audit panel with zero password leaks");
         run("[...document.querySelectorAll('button')].find(b => b.textContent === 'Lock').click(); return 'clicked';");
         CHECK(wait_for("return location.protocol === 'moz-extension:' && document.body.textContent.includes('Vault is locked');"), "Lock locks: the popup asks again");
 
@@ -690,6 +694,33 @@ int main(int argc, char **argv)
             open_page(page_handle, "/login");   /* a web page seen by the new copy, as a person browsing */
             CHECK(open_popup(page_handle, popup_handle, sizeof popup_handle) &&
                   wait_for("return document.body.textContent.includes('No vault in Firefox yet');"), "as on Android: no vault yet, make one or open a file");
+            /* row 17: Make one for me shows the core's, Use fills the two fields and makes nothing, no clipboard call; after
+               its time only Resume shows, nothing of it left; Resume makes a new one */
+            run("window.clipUsed = 0; for (const f of ['writeText', 'write']) navigator.clipboard[f] = () => { window.clipUsed++; return Promise.resolve(); }; "
+                "window.madeSeconds = 4; [...document.querySelectorAll('button')].find(b => b.textContent === 'Make one for me').click(); return 'clicked';");
+            CHECK(wait_for("const m = document.getElementById('made'); return !!m && m.textContent.split('-').length >= 8 && m.textContent.length >= 24 && "
+                           "document.getElementById('made-said').textContent.startsWith('about 109 bits');"), "as on Android: Make one for me shows 8 EFF words");
+            char *first = run_script("return document.getElementById('made').textContent;");
+            run("[...document.querySelectorAll('button')].find(b => b.textContent === 'Use this password').click(); return 'used';");
+            CHECK(wait_for("const m = document.getElementById('made').textContent, p = document.querySelectorAll('input[type=password]'); "
+                           "return p.length === 2 && p[0].value === m && p[1].value === m && document.body.textContent.includes('No vault in Firefox yet');"),
+                  "as on Android: Use this password fills both fields and makes no vault");
+            usleep(1500000);   /* a vault made by Use would be on its way by now */
+            CHECK(wait_for("return document.body.textContent.includes('No vault in Firefox yet') && !document.body.textContent.includes('Making the vault');"),
+                  "as on Android: Use this password fills both fields and makes no vault, a moment later too");
+            CHECK(wait_for("return [...document.querySelectorAll('button')].map(b => b.textContent).join() === 'Resume' && "
+                           "!document.querySelector('input[type=password]') && !document.getElementById('made');"),
+                  "as on Android: after its time only Resume shows");
+            char *after = run_script("return document.documentElement.outerHTML;");
+            CHECK(first && strlen(first) >= 24 && after && !strstr(after, first),
+                  "as on Android: nothing of it left on the popup");
+            run("window.madeSeconds = 300; document.querySelector('button').click(); return 'resumed';");
+            CHECK(wait_for("const m = document.getElementById('made'); return !!m && m.textContent.split('-').length >= 8 && m.textContent.length >= 24;"), "as on Android: Resume makes one");
+            char *second = run_script("return document.getElementById('made').textContent;");
+            CHECK(first && second && strcmp(first, second), "as on Android: Resume's is a new one");
+            char *clip = run_script("return String(window.clipUsed);");
+            CHECK(clip && !strcmp(clip, "0"), "as on Android: no clipboard call on the setup: %s", clip ? clip : "no answer");
+            free(first); free(after); free(second); free(clip);
             CHECK(choose_file("#vault-file", path) && wait_for("return document.body.textContent.includes('Vault is locked');"),
                   "as on Android: the vault file is brought in and asks for its master password");
             run("const i = document.querySelector('input[type=password]'); i.value = 'fox master password'; "
@@ -722,7 +753,7 @@ int main(int argc, char **argv)
                   wait_for("return document.body.textContent.includes('Vault is locked');"),
                   "as on Android: restarted, the extension still holds the vault (kept in its storage)");
 
-            /* SPEC.md row 15 in the vault inside Firefox: 5 wrong master passwords start a wait, its end shown on this
+            /* Growing waits in the vault inside Firefox: 5 wrong master passwords start a wait, its end shown on this
                computer's clock (the core there knows only UTC: the popup sends its zone); a restart keeps it; the right
                password waits too. Then its file is deleted (the reset THREATS.md names) for the rows after. */
             int told = 0;
@@ -796,14 +827,14 @@ int main(int argc, char **argv)
             run("[...document.querySelectorAll('button')].find(b => b.textContent === 'Recovery code').click(); return 'clicked';");
             wait_for("return !!document.querySelector('.save input[type=password]');");
             answer_again(PW);
-            CHECK(wait_long("const c = document.getElementById('recovery-code'); return !!c && /^[0-9A-Z]{4}(-[0-9A-Z]{4}){7}$/.test(c.textContent) && "
+            CHECK(wait_long("const c = document.getElementById('recovery-code'); return !!c && /^[0-9A-Z]{4}(-[0-9A-Z]{4}){13}$/.test(c.textContent) && "
                            "document.querySelector('.sheet').textContent.includes(c.textContent) && "
                            "document.querySelector('.sheet').textContent.includes('Where to keep it') && "
                            "getComputedStyle(document.querySelector('.sheet')).display === 'none';"),
                   "as on Android: the code is shown once, with its page to print (hidden on screen)");
             char *code = run_script("return document.getElementById('recovery-code').textContent;");
-            char made[64] = "";
-            if (code) { snprintf(made, sizeof made, "%.39s", code); free(code); }
+            char made[VAULT_CODE_TEXT] = "";
+            if (code) { snprintf(made, sizeof made, "%.*s", VAULT_CODE_TEXT - 1, code); free(code); }
             run("[...document.querySelectorAll('button')].find(b => b.textContent.startsWith('Written down or printed')).click(); return 'clicked';");
             CHECK(popup_says_long("The new recovery code is in force"), "as on Android: the code is put in force once written down or printed");
             run("[...document.querySelectorAll('button')].find(b => b.textContent === 'Lock').click(); return 'clicked';");
@@ -813,7 +844,7 @@ int main(int argc, char **argv)
             snprintf(typed, sizeof typed, "const i = document.getElementById('code'); i.value = '%s'; "
                      "i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'})); return 'sent';", made);
             if (wait_for("return !!document.getElementById('code');")) run(typed);
-            CHECK(strlen(made) == 39 && wait_long("return document.body.textContent.includes('a new master password');"),
+            CHECK(strlen(made) == VAULT_CODE_TEXT - 1 && wait_long("return document.body.textContent.includes('a new master password');"),
                   "as on Android: the recovery code opens the vault and a new master password is asked (%s)", made);
             run("const i = document.querySelectorAll('input[type=password]'); i[0].value = i[1].value = 'fox master password'; "
                 "[...document.querySelectorAll('button')].find(b => b.textContent.startsWith('Set the new')).click(); return 'clicked';");

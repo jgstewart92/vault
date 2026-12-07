@@ -1,4 +1,4 @@
-vault 0.6.2: passwords in one local file, with no network
+vault 0.8.1: passwords in one local file, with no network
 
 START
   ./vault-gui   the window (needs SDL3, FreeType and Fontconfig installed)
@@ -21,16 +21,28 @@ A COPY ELSEWHERE
   first, then save a copy. In the window: F1, then C saves a copy and K checks one.
 
 RECOVERY CODE
-  ./vault recovery asks the master password, then makes a code of 32 characters, shown once: write it on paper and keep it apart from the computer.
+  ./vault recovery asks the master password, then makes a 256-bit post-quantum (ML-KEM-1024) recovery code of 56
+  characters, shown once: write it on paper and keep it apart from the computer.
   It takes effect when you say it is written down; until then the code made before (if any) still opens the vault.
   With it, ./vault recover opens the vault when the master password is forgotten and sets a new one; the code keeps
-  working after. A new code replaces the old one (backups made before still open with the old one). A new master
-  password set with the old one (./vault passwd, which asks it first) gives the vault a new key the code cannot follow: the code is dropped,
-  vault says so, and ./vault recovery makes a new one. Whoever has the code opens the vault. In the window: F1, then R
-  shows one, Enter (written down) puts it in force, and Ctrl+R on the lock screen takes it. Android and iPhone: Menu >
-  Recovery code, then Written down; on the lock screen "Forgot it? Open with the recovery code".
-  From the first code on, the vault opens only in vault 0.5.0 or later and the extension 0.3.2 or later: 0.4.4 to
-  0.4.6 say they cannot read it and leave it as it is; 0.4.3 and before would take it for damage.
+  working after. Changing your master password with ./vault passwd rotates the vault's data key and automatically
+  re-wraps it for your recovery code, so your printed recovery sheet stays valid across routine password changes.
+  A new recovery code replaces the old one (backups made before still open with the old one). Whoever has the code
+  opens the vault. In the window: F1, then R shows one, Enter (written down) puts it in force, and Ctrl+R on the lock
+  screen takes it. Android and iPhone: Menu > Recovery code, then Written down; on the lock screen "Forgot it? Open
+  with the recovery code". Format 4 vaults open in vault 0.8.0 or later (legacy format 1 and 2 vaults still open).
+
+OPTIONAL KEYFILE
+  ./vault keyfile-new /path/to/vault.key makes a 256-bit keyfile (mode 0600). Pass --keyfile FILE or set
+  VAULT_KEYFILE when running init, unlock, passwd, or vault-gui, or attach/clear a keyfile directly on the lock and
+  setup screens in vault-gui (Ctrl+K / Ctrl+X) and Android (Attach keyfile / Menu > Make a 256-bit keyfile).
+  Keep a backup of the keyfile apart from the vault; a recovery code still opens the vault if the keyfile is lost.
+
+PASSWORD HEALTH AUDIT (OFFLINE)
+  ./vault audit [--json] checks every active login offline against the embedded top-10k leaked-password blocklist,
+  weak passwords (<12 characters or straight keyboard/alphabet runs), and passwords reused across multiple logins —
+  with zero network access and zero plaintext passwords printed or logged. In vault-gui: Ctrl+H (or F1, then H).
+  On Android: Health button or Menu > Password health audit. In Firefox: Health button in the popup.
 
 CHECKING THIS COPY
   ./vault selftest tests vault on this computer: a report to send, with nothing of the vault in it.

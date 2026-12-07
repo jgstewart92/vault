@@ -20,12 +20,17 @@ jobs:
       image: archlinux:latest
       # LeakSanitizer needs ptrace
       options: --cap-add SYS_PTRACE
+      # the runner's own Android SDK (build-tools, platforms, ndk on ubuntu-latest):
+      # test/repro.sh builds the Android app twice (android/build.sh) and reads it with aapt2 and dexdump
+      volumes:
+        - /usr/local/lib/android/sdk:/opt/android-sdk
     steps:
       - name: Tools
         shell: bash
+        # zip: make upload and android/build.sh; unzip: test/repro.sh and test/package_check.sh
         run: |
-          pacman -Syu --noconfirm --needed base-devel git sdl3 freetype2 fontconfig openssl argon2 jq python firefox \
-              clang lld wasi-libc wasi-compiler-rt jdk17-openjdk libarchive > /tmp/pacman.log 2>&1 || { tail -n 50 /tmp/pacman.log; exit 1; }
+          pacman -Syu --noconfirm --needed base-devel git sdl3 freetype2 fontconfig openssl argon2 jq firefox \
+              clang lld wasi-libc wasi-compiler-rt jdk17-openjdk libarchive zip unzip > /tmp/pacman.log 2>&1 || { tail -n 50 /tmp/pacman.log; exit 1; }
           useradd -m build
       - name: The source
         shell: bash
@@ -36,7 +41,8 @@ jobs:
           git checkout -q FETCH_HEAD
           mkdir -p results
           { echo "run $GITHUB_RUN_NUMBER, commit $GITHUB_SHA"; echo "start $(date -u +%FT%TZ)"; } > results/run.txt
-          { uname -srm; gcc --version | head -n 1; clang --version | head -n 1; firefox --version; java -version 2>&1 | head -n 1; } | tee results/tools.txt
+          { uname -srm; gcc --version | head -n 1; clang --version | head -n 1; firefox --version; java -version 2>&1 | head -n 1
+            echo "Android SDK: build-tools $(ls /opt/android-sdk/build-tools | tr '\n' ' ')ndk $(ls /opt/android-sdk/ndk | tr '\n' ' ')"; } | tee results/tools.txt
           chown -R build: .
       - name: make check
         id: check
@@ -44,7 +50,7 @@ jobs:
         continue-on-error: true
         # as an ordinary user: Firefox will not run as root. The WebAssembly core is built with Arch's clang.
         run: |
-          su build -c "cd '$PWD' && export JAVA_HOME=/usr/lib/jvm/java-17-openjdk CTG='$PWD/peers/ctg' UI='$PWD/peers/ui' && \
+          su build -c "cd '$PWD' && export JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME=/opt/android-sdk CTG='$PWD/peers/ctg' UI='$PWD/peers/ui' && \
               make check NDK_BIN=/usr/bin PALETTE_JSON=peers/palette.json" > results/check.log 2>&1
       - name: The results to the branch ci-linux
         if: always()

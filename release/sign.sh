@@ -61,7 +61,7 @@ echo "sign: vault $version, extension $ext, tree $sum (make check passed on it)"
 mkdir -p "$work/src/firefox/signed" && cp "$signed" "$work/src/firefox/signed/"
 rm -f "$work/src/firefox/core.wasm"
 echo "sign: building from clean in $work/src (a few minutes; log $work/build.log while it runs)"
-(cd "$work/src" && env -u C23_MK -u CTG -u UI -u PALETTE_JSON sh -c 'make -s build/vault build/vault-gui firefox/core.wasm &&
+(cd "$work/src" && env -u C23_MK -u CTG -u UI -u PALETTE_JSON sh -c 'make -s build/vault build/vault-gui build/apkcmp firefox/core.wasm &&
     sh android/build.sh phone') > "$work/build.log" 2>&1 || stop "the build failed: $(tail -5 "$work/build.log")"
 sh test/signed.sh "$work/src/firefox/signed/vault-$ext.xpi" "$work/src/firefox" ||
     stop "Mozilla's signed extension $ext does not hold the sources built here"
@@ -75,11 +75,11 @@ echo "Step 1 of 3: the Android release key. The next prompt says \"Keystore pass
 java -Xmx128m -jar "$apksigner" sign --ks "$keys/vault-release.p12" --ks-key-alias vault --v4-signing-enabled false \
     --out "$out/vault-android.apk" "$work/src/build/android/vault-unsigned.apk" || stop "apksigner sign failed"
 rm -f "$out/vault-android.apk.idsig"
-python3 -I tools/apkcmp.py "$out/vault-android.apk" "$work/src/build/android/vault-unsigned.apk" ||
+"$work/src/build/apkcmp" "$out/vault-android.apk" "$work/src/build/android/vault-unsigned.apk" ||
     stop "the signed APK holds something other than the build signed"
 mkdir -p "$work/xpi" && (cd "$work/xpi" && unzip -q "$out/vault-firefox-$ext.xpi") || stop "cannot unpack the signed extension"
 sh test/package_check.sh "$out/vault-android.apk" "$out/vault" "$out/vault-gui" "$work/xpi" ||
-    stop "the release packages fail the package check (SPEC row 12)"
+    stop "the release packages fail the package check"
 
 # 4. the checksums, signed
 (cd "$out" && sha256sum vault vault-gui vault-android.apk "vault-firefox-$ext.xpi" README.txt > SHA256SUMS) ||

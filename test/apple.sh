@@ -9,7 +9,7 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/mach-o"
 printf '#include <stdint.h>\nint _NSGetExecutablePath(char *buf, uint32_t *bufsize);\n' > "$work/mach-o/dyld.h"
 for c23 in -std=c23 -std=c2x; do
-    for f in vault.c crypto.c session.c json.c tools.c nfc.c selftest.c cli.c; do
+    for f in vault.c crypto.c crypto_pq.c session.c json.c tools.c nfc.c selftest.c cli.c; do
         cc $c23 -D_GNU_SOURCE -D__APPLE__ -DF_FULLFSYNC=51 -Wall -Wextra -Werror -Wno-unused-macros -I"$work" -I"$root" -fsyntax-only "$root/$f"
     done
 done

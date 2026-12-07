@@ -156,7 +156,7 @@ if (browser.commands) browser.commands.onCommand.addListener(async name => {
 // on every page) may only report a sign-in, so a page's process taken over reaches no login.
 const ownPage = sender => sender.id === browser.runtime.id && (!sender.tab || (sender.url || "").startsWith(browser.runtime.getURL("")));
 // What the popup asks the core itself; fill, copy and the vault file go through their own messages below.
-const ASKS = new Set(["status", "unlock", "passwd", "lock", "copies", "copied", "match", "search", "create", "makecode", "keepcode"]);
+const ASKS = new Set(["status", "unlock", "passwd", "lock", "copies", "copied", "match", "search", "audit", "create", "suggest", "makecode", "keepcode"]);
 const originOf = url => { try { return new URL(url).origin; } catch (e) { return ""; } };
 
 browser.runtime.onMessage.addListener(async (m, sender) => {
@@ -191,14 +191,18 @@ browser.runtime.onMessage.addListener(async (m, sender) => {
     const text = m.field === "username" ? f.username : m.field === "code" ? f.code : f.password;
     if (!text) return { ok: false, error: "empty" };
     await copy(text);
-    return { ok: true };
+    return m.field === "code" ? { ok: true, seconds: f.seconds || 0, period: f.period || 30 } : { ok: true };
   }
   if (m.type === "generate") {
     const r = await ask({ cmd: "generate", length: 20 });
     if (r.ok) await copy(r.password);
     return r;
   }
-  if (m.type === "ask") return m.message && ASKS.has(m.message.cmd) ? ask(m.message) : { ok: false, error: "refused: not a request the popup makes" };
+  if (m.type === "ask") {
+    if (!m.message || !ASKS.has(m.message.cmd)) return { ok: false, error: "refused: not a request the popup makes" };
+    if (m.message.cmd === "lock") await clearCopy();
+    return ask(m.message);
+  }
   if (m.type === "selftest") {   // the clipboard here, then the core's tests (the program's, or the one inside Firefox)
     const p1 = await clipboardTest(), p = await browser.runtime.getPlatformInfo(), b = await browser.runtime.getBrowserInfo();
     const platform = `${b.name} ${b.version} on ${p.os} ${p.arch}, extension ${browser.runtime.getManifest().version}, ` +

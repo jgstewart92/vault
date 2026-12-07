@@ -20,17 +20,17 @@
 #include <time.h>
 #include <unistd.h>
 
-#define GUI_VERSION "0.6.2"
+#define GUI_VERSION "0.8.1"
 enum { CLIP_SECONDS = 30, LOCK_MINUTES = 15, FIELD_MAX = 8192, EDIT_MAX = 24, LIST_MAX = 20000 };
 
 typedef struct { char text[FIELD_MAX]; size_t len, cur; } Field;
 /* everything typed or copied that may be secret, in one page-locked block wiped on lock */
-static struct Secrets { Field password, again, search, reprompt, edit[EDIT_MAX]; char clip[FIELD_MAX], gen[512]; } *sec;
+static struct Secrets { Field password, again, search, reprompt, edit[EDIT_MAX]; char clip[FIELD_MAX], gen[512], made[200], code_text[VAULT_CODE_TEXT + 600]; } *sec;
 
 static Vault v;
 static bool unlocked, running = true, help, creating, on_again;   /* on_again: typing goes to the second password */
 static bool recovering, renewing;   /* the lock screen takes the recovery code; then a new master password is set */
-static char vault_path[4600], notice[1024], banner[512];
+static char vault_path[4600], keyfile_path[4600], notice[1024], banner[512];
 static Uint32 notice_colour;
 static Uint64 notice_at, last_input, clip_at;
 static bool clip_owned;
@@ -61,7 +61,8 @@ static int pending_action, pending_arg;
 
 /* clickable places, rebuilt each frame */
 typedef enum { H_ROW, H_FILTER, H_COPY_USER, H_COPY_PASS, H_COPY_CODE, H_COPY_TEXT, H_REVEAL, H_EDIT, H_TRASH, H_RESTORE,
-               H_LOCK, H_NEW, H_GEN, H_FIELD, H_GEN_TOGGLE, H_GEN_USE, H_SAVE, H_DISCARD } Action;
+               H_LOCK, H_HEALTH, H_NEW, H_GEN, H_FIELD, H_GEN_TOGGLE, H_GEN_USE, H_SAVE, H_DISCARD,
+               H_MADE_MAKE, H_MADE_KIND, H_MADE_USE, H_KF_PICK, H_KF_NEW, H_KF_CLEAR } Action;
 typedef struct { float x, y, w, h; Action action; int arg; const char *text; } Hit;
 static Hit hits[256];
 static int hit_count;
@@ -179,14 +180,14 @@ static void copy_report(void)
 
 /* ---- Help's copies elsewhere: C saves one through the system's save dialog, K checks one through its open dialog. The
    dialog answers on a thread of its own, so its path waits here for the window's tick. ---- */
-enum { PICK_NONE, PICK_SAVE, PICK_CHECK, PICK_SHEET, PICK_IMPORT, PICK_FAILED };
+enum { PICK_NONE, PICK_SAVE, PICK_CHECK, PICK_SHEET, PICK_IMPORT, PICK_KEYFILE, PICK_NEW_KEYFILE, PICK_FAILED };
 enum { ASK_CODE = -1, ASK_FILE = -2 };   /* pending_action: the master password before a recovery code; an export's file password */
 static const char *ask_why = "";   /* ASK_FILE: why the file password is asked (none yet, or a wrong one) */
 static void import_picked(const char *password);
 static bool setup_copy;   /* a vault just made: a copy elsewhere offered as setup's last step */
 static void write_sheet(void);
 static SDL_AtomicInt picked_kind;
-static char picked[4600];
+static char picked[4600], picked_ready[4600];
 static bool ck_shown, ck_opens;
 static bool im_shown, im_ok;   /* an import's result, shown whole */
 static char im_text[1800];
@@ -204,6 +205,13 @@ static void SDLCALL picked_file(void *kind, const char *const *files, int filter
 static const SDL_DialogFileFilter VAULT_FILES[] = {{"Vault file", "vault"}};
 static const SDL_DialogFileFilter PAGE_FILES[] = {{"Plain text page", "txt"}};
 static const SDL_DialogFileFilter EXPORT_FILES[] = {{"Export of Bitwarden or another manager", "json;csv"}};
+static const SDL_DialogFileFilter KEY_FILES[] = {{"Keyfile", "*"}};
+
+static const char *base_name(const char *path)
+{
+    const char *s = strrchr(path, '/');
+    return s && s[1] ? s + 1 : path;
+}
 
 static void copies_banner(void)   /* after unlock and after a copy: say when one is due, if nothing else is said */
 {
@@ -217,18 +225,28 @@ static void copies_tick(void)
 {
     int kind = SDL_GetAtomicInt(&picked_kind);
     if (kind == PICK_NONE) return;
+    snprintf(picked_ready, sizeof picked_ready, "%s", picked);
     SDL_SetAtomicInt(&picked_kind, PICK_NONE);
-    if (kind == PICK_FAILED) say(G_ERROR, "The file dialog did not open: %.900s", picked);
+    if (kind == PICK_FAILED) say(G_ERROR, "The file dialog did not open: %.900s", picked_ready);
     else if (kind == PICK_SHEET) write_sheet();
     else if (kind == PICK_IMPORT) import_picked(NULL);
-    else if (kind == PICK_SAVE) {
+    else if (kind == PICK_KEYFILE) {
+        snprintf(keyfile_path, sizeof keyfile_path, "%s", picked_ready);
+        say(G_SUCCESS, "Keyfile chosen: %.900s", base_name(keyfile_path));
+    } else if (kind == PICK_NEW_KEYFILE) {
+        char error[600];
+        if (vault_keyfile_make(picked_ready, error, sizeof error)) {
+            snprintf(keyfile_path, sizeof keyfile_path, "%s", picked_ready);
+            say(G_SUCCESS, "Made 256-bit keyfile (0600): %.800s — keep a backup apart from the vault", base_name(keyfile_path));
+        } else say(G_ERROR, "%.900s", error);
+    } else if (kind == PICK_SAVE) {
         char note[5200], error[5200];
-        if (vault_save_copy(vault_path, picked, note, sizeof note, error, sizeof error)) { say(G_SUCCESS, "%.1000s", note); copies_banner(); }
+        if (vault_save_copy(vault_path, picked_ready, note, sizeof note, error, sizeof error)) { say(G_SUCCESS, "%.1000s", note); copies_banner(); }
         else say(G_ERROR, "%.1000s", error);
     } else if (!unlocked) say(G_WARNING, "%sUnlock first: a copy is checked with the open vault's key", NULL);
     else {
         buf_free(&ck_report);
-        ck_opens = vault_check_copy(&v, picked, &ck_report);
+        ck_opens = vault_check_copy(&v, picked_ready, &ck_report);
         ck_shown = true;
         st_top = 0;
     }
@@ -248,13 +266,25 @@ static const void *SDLCALL clip_data(void *userdata, const char *mime, size_t *s
     return sec->clip;
 }
 
-static void SDLCALL clip_gone(void *userdata) { (void)userdata; clip_owned = false; }
+static bool clip_replacing;
+
+static void SDLCALL clip_gone(void *userdata)
+{
+    (void)userdata;
+    if (clip_replacing) return;
+    clip_owned = false;
+    if (sec) wipe(sec->clip, sizeof sec->clip);
+}
 
 static void copy(const char *what, const char *text)
 {
     if (!text || !*text) { say(G_WARNING, "%s is empty", what); return; }
     snprintf(sec->clip, sizeof sec->clip, "%s", text);
-    if (!SDL_SetClipboardData(clip_data, clip_gone, NULL, CLIP_TYPES, SDL_arraysize(CLIP_TYPES))) {
+    clip_replacing = true;
+    bool ok = SDL_SetClipboardData(clip_data, clip_gone, NULL, CLIP_TYPES, SDL_arraysize(CLIP_TYPES));
+    clip_replacing = false;
+    if (!ok) {
+        wipe(sec->clip, sizeof sec->clip);
         say(G_ERROR, "Could not copy: %s", SDL_GetError());
         return;
     }
@@ -280,10 +310,141 @@ static void clip_tick(void)
 /* F1 then R: a recovery code, shown here once and in force only at Enter (written down); replacing one that is set
    asks for R a second time. */
 static bool code_shown, code_confirm, code_had;
-static char code_text[VAULT_CODE_TEXT + 600];
+
+/* Offline password health audit cache (zero plaintext passwords ever stored here) */
+static VaultAuditSummary audit_sum;
+static Arena audit_arena;
+static Json *audit_doc;
+static Buf audit_report;
+static bool audit_shown;
+
+static void refresh_audit(void)
+{
+    arena_wipe(&audit_arena);
+    audit_doc = NULL;
+    buf_free(&audit_report);
+    audit_sum = (VaultAuditSummary){0};
+    if (!unlocked) return;
+    if (!vault_audit(&v, &audit_arena, &audit_sum, &audit_doc) || !audit_doc) return;
+    char head[320];
+    Json *issues = json_get(audit_doc, "issues");
+    size_t nissues = json_count(issues);
+    if (!audit_sum.logins) {
+        buf_str(&audit_report, "No active logins with passwords to check.\n");
+        return;
+    }
+    if (!nissues) {
+        snprintf(head, sizeof head, "All %zu active logins look healthy (0 leaked, 0 weak, 0 reused).\n", audit_sum.logins);
+        buf_str(&audit_report, head);
+        return;
+    }
+    snprintf(head, sizeof head,
+             "%zu logins checked: %zu healthy, %zu leaked (top-10k), %zu weak, %zu reused (%zu %s).\n"
+             "Offline check only — no passwords are ever printed or sent anywhere.\n\n",
+             audit_sum.logins, audit_sum.healthy, audit_sum.leaked, audit_sum.weak, audit_sum.reused,
+             audit_sum.reuse_groups, audit_sum.reuse_groups == 1 ? "group" : "groups");
+    buf_str(&audit_report, head);
+    for (Json *it = issues ? issues->child : NULL; it; it = it->next) {
+        const char *name = json_string(it, "name"), *user = json_string(it, "username");
+        bool leaked = json_bool(it, "leaked"), is_short = json_bool(it, "short"), is_run = json_bool(it, "run"), reused = json_bool(it, "reused");
+        buf_str(&audit_report, leaked ? "FAIL " : "WARN ");
+        buf_str(&audit_report, name && *name ? name : "Unnamed");
+        if (user && *user) { buf_str(&audit_report, " ("); buf_str(&audit_report, user); buf_str(&audit_report, ")"); }
+        buf_str(&audit_report, "  —  ");
+        bool any = false;
+        if (leaked) { buf_str(&audit_report, "LEAKED (top-10k)"); any = true; }
+        if (is_short) { if (any) buf_str(&audit_report, ", "); buf_str(&audit_report, "WEAK (<12 chars)"); any = true; }
+        if (is_run) { if (any) buf_str(&audit_report, ", "); buf_str(&audit_report, "WEAK (run/repeat)"); any = true; }
+        if (reused) {
+            char rhead[64];
+            snprintf(rhead, sizeof rhead, "%sREUSED (x%ld", any ? ", " : "", json_int(it, "reuseCount", 2));
+            buf_str(&audit_report, rhead);
+            Json *peers = json_get(it, "reusedWith");
+            int k = 0;
+            for (Json *p = peers ? peers->child : NULL; p && k < 3; p = p->next, k++) {
+                buf_str(&audit_report, k ? ", " : ": ");
+                if (p->type == J_STRING && p->text) {
+                    size_t pn = strlen(p->text);
+                    buf_add(&audit_report, p->text, pn < 40 ? pn : 40);
+                }
+            }
+            buf_str(&audit_report, ")");
+        }
+        buf_str(&audit_report, "\n");
+    }
+}
+
+static unsigned audit_flags_for(const Json *it, long *reuse_count)
+{
+    if (reuse_count) *reuse_count = 0;
+    if (!audit_doc || !it) return VAULT_HEALTH_OK;
+    const char *id = json_string(it, "id");
+    if (!id || !*id) return VAULT_HEALTH_OK;
+    Json *issues = json_get(audit_doc, "issues");
+    for (Json *r = issues ? issues->child : NULL; r; r = r->next) {
+        const char *rid = json_string(r, "id");
+        if (!rid || strcmp(rid, id)) continue;
+        unsigned f = VAULT_HEALTH_OK;
+        if (json_bool(r, "leaked")) f |= VAULT_HEALTH_LEAKED;
+        if (json_bool(r, "short")) f |= VAULT_HEALTH_SHORT;
+        if (json_bool(r, "run")) f |= VAULT_HEALTH_RUN;
+        if (json_bool(r, "reused")) {
+            f |= VAULT_HEALTH_REUSED;
+            if (reuse_count) *reuse_count = json_int(r, "reuseCount", 2);
+        }
+        return f;
+    }
+    return VAULT_HEALTH_OK;
+}
+
+/* The first setup's "Make one for me": the core's master_generate, shown on this screen only, never
+   on the clipboard; "Use this password" puts it in both fields, and only Enter makes the vault. MADE_SECONDS after it
+   was made it is wiped, with the fields that hold it, and the screen shows nothing but Resume, which makes a new one. */
+enum { MADE_SECONDS = 300 };
+static int made_seconds = MADE_SECONDS;   /* tests shorten it */
+static bool made_chars, made_gone;
+static Uint64 made_at;
+static char made_said[300];
+
+static void made_forget(bool gone)
+{
+    if (sec->made[0]) {
+        if (strstr(sec->password.text, sec->made)) field_clear(&sec->password);
+        if (strstr(sec->again.text, sec->made)) field_clear(&sec->again);
+    }
+    wipe(sec->made, sizeof sec->made);
+    made_said[0] = 0;
+    made_gone = gone;
+    if (gone) notice[0] = 0;   /* nothing on the screen but Resume */
+    dirty = 1;
+}
+
+static void make_one(void)
+{
+    made_forget(false);
+    if (!master_generate(made_chars, sec->made, sizeof sec->made, NULL, made_said, sizeof made_said)) {
+        say(G_ERROR, "%sThe system gave no random bytes: type one of your own", NULL);
+        return;
+    }
+    made_at = SDL_GetTicks();
+}
+
+static void use_made(void)
+{
+    if (!sec->made[0]) return;
+    field_set(&sec->password, sec->made);
+    field_set(&sec->again, sec->made);
+    on_again = false;
+    say(G_SUCCESS, "%sIn both fields. Enter makes the vault", NULL);
+}
 
 static void lock(void)
 {
+    if (clip_owned) {
+        SDL_ClearClipboardData();
+        clip_owned = false;
+    }
+    wipe(sec->clip, sizeof sec->clip);
     if (unlocked) vault_close(&v);
     unlocked = false;
     screen = LOCKED;
@@ -292,11 +453,17 @@ static void lock(void)
     reveal = edit_reveal = false;
     verified = NULL;
     asking = false;
+    audit_shown = false;
+    arena_wipe(&audit_arena);
+    audit_doc = NULL;
+    buf_free(&audit_report);
+    audit_sum = (VaultAuditSummary){0};
     code_shown = code_confirm = false;   /* a code on the screen goes with the lock (vault_close drops it unkept) */
-    wipe(code_text, sizeof code_text);
+    wipe(sec->code_text, sizeof sec->code_text);
     field_clear(&sec->password); field_clear(&sec->again); field_clear(&sec->search); field_clear(&sec->reprompt);
     for (int i = 0; i < EDIT_MAX; i++) field_clear(&sec->edit[i]);
     wipe(sec->gen, sizeof sec->gen);
+    made_forget(false);
     banner[0] = 0;
     creating = !vault_present(vault_path);
     on_again = recovering = renewing = false;
@@ -330,6 +497,7 @@ static void refresh(void)
     sel = 0;
     for (size_t i = 0; i < shown_count; i++) if (shown[i] == keep) sel = i;
     confirm_delete = false;
+    refresh_audit();
     dirty = 1;
 }
 
@@ -345,13 +513,14 @@ static void try_unlock(void)
 {
     char error[600];
     const bool made = creating;
+    const char *kf = keyfile_path[0] ? keyfile_path : NULL;
     if (creating) {
         if (strcmp(sec->password.text, sec->again.text)) { say(G_ERROR, "%sThe two passwords differ", NULL); return; }
         if (!sec->password.len) { say(G_ERROR, "%sChoose a master password", NULL); return; }
         vault_make_parent(vault_path);
-        if (!vault_create(&v, vault_path, sec->password.text, sec->password.len, error, sizeof error)) { say(G_ERROR, "%s", error); return; }
+        if (!vault_create_kf(&v, vault_path, sec->password.text, sec->password.len, kf, 0, error, sizeof error)) { say(G_ERROR, "%s", error); return; }
     } else if (recovering) {
-        if (!session_open(&v, vault_path, NULL, 0, sec->password.text, error, sizeof error)) { say(G_ERROR, "%s", error); return; }
+        if (!session_open_kf(&v, vault_path, NULL, 0, NULL, sec->password.text, error, sizeof error)) { say(G_ERROR, "%s", error); return; }
         field_clear(&sec->password);
         unlocked = true;
         recovering = false;
@@ -362,14 +531,15 @@ static void try_unlock(void)
     } else if (renewing) {
         if (strcmp(sec->password.text, sec->again.text)) { say(G_ERROR, "%sThe two passwords differ", NULL); return; }
         if (!sec->password.len) { say(G_ERROR, "%sChoose a master password", NULL); return; }
-        if (!vault_change_password(&v, sec->password.text, sec->password.len, 0, error, sizeof error)) { say(G_ERROR, "%s", error); return; }
+        if (!vault_change_password_kf(&v, sec->password.text, sec->password.len, kf, 0, error, sizeof error)) { say(G_ERROR, "%s", error); return; }
         renewing = false;
-    } else if (!session_open(&v, vault_path, sec->password.text, sec->password.len, NULL, error, sizeof error)) {   /* a wait after wrong ones */
+    } else if (!session_open_kf(&v, vault_path, sec->password.text, sec->password.len, kf, NULL, error, sizeof error)) {   /* a wait after wrong ones */
         say(G_ERROR, "%s", error);
         field_set(&sec->password, "");
         return;
     }
     field_clear(&sec->password); field_clear(&sec->again);
+    made_forget(false);
     unlocked = true;
     creating = false;
     screen = MAIN;
@@ -584,9 +754,52 @@ static int draw_field(const Field *f, int x, int y, int cells, bool secret, bool
     return rows * lh + 6;
 }
 
+static size_t row_bytes(const char *p, size_t n, int cols);
+static void draw_made(int x, int y, int w)
+{
+    button(sec->made[0] ? "Another  Ctrl+G" : "Make one for me  Ctrl+G", (float)x, (float)y, H_MADE_MAKE, 0, false);
+    button(made_chars ? "8 words instead  Ctrl+T" : "20 characters instead  Ctrl+T", (float)(x + 26 * cw), (float)y, H_MADE_KIND, 0, false);
+    if (!sec->made[0]) return;
+    y += 2 * lh;
+    const int cells = w / cw, inner = cells > 2 ? cells - 2 : 1;
+    size_t starts[8], lens[8], mlen = strlen(sec->made);
+    int mrows = 0;
+    for (size_t at = 0; at < mlen && mrows < 8; ) {
+        size_t take = mlen - at > (size_t)inner ? (size_t)inner : mlen - at;
+        if (at + take < mlen)
+            for (size_t k = take; k > 0; k--) if (sec->made[at + k - 1] == '-') { take = k; break; }
+        starts[mrows] = at;
+        lens[mrows] = take;
+        mrows++;
+        at += take;
+    }
+    if (!mrows) mrows = 1;
+    fill(G_SURFACE, (float)x, (float)y - 4, (float)w, (float)(mrows * lh + 8));
+    for (int r = 0; r < mrows; r++, y += lh) {
+        char row[200];
+        snprintf(row, sizeof row, "%.*s", (int)lens[r], sec->made + starts[r]);
+        draw_str(row, G_TEXT, x + cw, y);   /* monospace: each character told apart */
+    }
+    y += lh;
+    for (size_t at = 0, n = strlen(made_said), k; at < n; at += k, y += lh) {   /* its bits and the guessing time, wrapped */
+        char row[300];
+        k = row_bytes(made_said + at, n - at, cells);
+        snprintf(row, sizeof row, "%.*s", (int)k, made_said + at);
+        draw_str(row, G_SECONDARY, x, y);
+        while (at + k < n && made_said[at + k] == ' ') k++;
+    }
+    draw_fit("Write it down or keep it in another password manager now:", G_WARNING, x, y + lh / 2, cells);
+    draw_fit("it is the only way in besides the recovery code.", G_WARNING, x, y + lh / 2 + lh, cells);
+    button("Use this password  Ctrl+U", (float)x, (float)(y + 3 * lh), H_MADE_USE, 0, false);
+}
+
 static void draw_locked(void)
 {
     int w = SDL_min(out_w - 4 * cw, 64 * cw), x = (out_w - w) / 2, y = out_h / 3 - 3 * lh;
+    if (creating && made_gone) {   /* the time ran out: nothing of it, nothing else, until Resume */
+        button("Resume  Enter", (float)((out_w - 14 * cw) / 2), (float)(out_h / 2 - lh), H_MADE_MAKE, 0, false);
+        return;
+    }
     draw_str(creating ? "Make a vault" : "vault", G_HEADING, x, y);   /* a screen's title: heading yellow */
     draw_fit(vault_path, G_SECONDARY, x, y + lh, w / cw);
     y += 3 * lh;
@@ -596,12 +809,40 @@ static void draw_locked(void)
         y += 3 * lh;
         draw_str("Again", G_SECONDARY, x, y);
         draw_field(&sec->again, x, y + lh, w / cw - 1, true, on_again, false);
+        int ky = y + 3 * lh;
+        char kline[260];
+        if (keyfile_path[0]) {
+            snprintf(kline, sizeof kline, "● Keyfile: %.120s", base_name(keyfile_path));
+            draw_fit(kline, G_READING, x, ky + 2, 34);
+            button("Change  Ctrl+K", (float)(x + 35 * cw), (float)ky, H_KF_PICK, 0, false);
+            button("Clear  Ctrl+X", (float)(x + 51 * cw), (float)ky, H_KF_CLEAR, 0, false);
+        } else {
+            draw_fit("○ Keyfile: none (optional)", G_SECONDARY, x, ky + 2, 30);
+            button("Choose  Ctrl+K", (float)(x + 30 * cw), (float)ky, H_KF_PICK, 0, false);
+            button("New keyfile", (float)(x + 47 * cw), (float)ky, H_KF_NEW, 0, false);
+        }
         draw_fit(creating ? "A recovery code (F1, then R, once it is open) is a second way in if it is forgotten."
-                          : "Opened with the recovery code, which keeps working after this.", G_WARNING, x, y + 3 * lh, w / cw);
+                          : "Opened with the recovery code, which keeps working after this.", G_WARNING, x, ky + 2 * lh, w / cw);
         draw_fit(creating ? "Tab moves between the two; Enter makes the vault." : "Tab moves between the two; Enter sets it.", G_SECONDARY,
-                 x, y + 4 * lh, w / cw);
-    } else draw_fit(recovering ? "Enter opens it with the recovery code. Ctrl+R: the master password instead."
-                               : "Enter opens it. Ctrl+R: the recovery code instead. Esc Esc closes.", G_SECONDARY, x, y + 3 * lh, w / cw);
+                 x, ky + 3 * lh, w / cw);
+        if (creating) draw_made(x, ky + 5 * lh, w);
+    } else {
+        draw_fit(recovering ? "Enter opens it with the recovery code. Ctrl+R: the master password instead."
+                            : "Enter opens it. Ctrl+R: the recovery code instead. Esc Esc closes.", G_SECONDARY, x, y + 3 * lh, w / cw);
+        if (!recovering) {
+            int ky = y + 5 * lh;
+            char kline[260];
+            if (keyfile_path[0]) {
+                snprintf(kline, sizeof kline, "● Keyfile: %.120s", base_name(keyfile_path));
+                draw_fit(kline, G_READING, x, ky + 2, 34);
+                button("Change  Ctrl+K", (float)(x + 35 * cw), (float)ky, H_KF_PICK, 0, false);
+                button("Clear  Ctrl+X", (float)(x + 51 * cw), (float)ky, H_KF_CLEAR, 0, false);
+            } else {
+                draw_fit("○ Keyfile: none (optional)", G_SECONDARY, x, ky + 2, 30);
+                button("Choose  Ctrl+K", (float)(x + 30 * cw), (float)ky, H_KF_PICK, 0, false);
+            }
+        }
+    }
 }
 
 static void detail_row(const char *label, const char *value, int x, int *y, int cells, Action copy_action, int arg, bool secret)
@@ -648,17 +889,38 @@ static void draw_detail(Json *it, int x, int y, int w)
         if (item_password(it)) {
             detail_row("Password", item_password(it), x, &y, cells, H_COPY_PASS, 0, true);
             button(reveal ? "Hide" : "Show", (float)(x + (cells - 13) * cw), (float)(y - lh - lh / 2 - 2), H_REVEAL, 0, reveal);
+            if (!item_trashed(it)) {
+                long rcnt = 0;
+                unsigned hf = audit_flags_for(it, &rcnt);
+                Buf hb = {0};
+                if (!hf) buf_str(&hb, "● OK (unique, >=12 chars, not in top-10k)");
+                else {
+                    if (hf & VAULT_HEALTH_LEAKED) buf_str(&hb, "■ LEAKED (top-10k)");
+                    if (hf & VAULT_HEALTH_SHORT) { if (hb.size) buf_str(&hb, ", "); buf_str(&hb, "▲ Weak (<12 chars)"); }
+                    if (hf & VAULT_HEALTH_RUN) { if (hb.size) buf_str(&hb, ", "); buf_str(&hb, "▲ Weak (run/repeat)"); }
+                    if (hf & VAULT_HEALTH_REUSED) {
+                        char rb[64];
+                        snprintf(rb, sizeof rb, "%s▲ Reused (%ld logins)", hb.size ? ", " : "", rcnt);
+                        buf_str(&hb, rb);
+                    }
+                }
+                draw_str("Health", G_SECONDARY, x, y);
+                draw_fit(hb.data ? hb.data : "", (hf & VAULT_HEALTH_LEAKED) ? G_ERROR : hf ? G_WARNING : G_READING, x + 12 * cw, y, cells - 14);
+                buf_free(&hb);
+                y += lh + lh / 2;
+            }
         }
         Json *history = json_get(it, "passwordHistory");
         size_t older = json_count(history);
         if (older) {
-            Buf b = {0};
+            Buf b = {.secret = true};
             if (reveal && !closed)
                 for (Json *h = history->child; h; h = h->next) {
                     char row[600];
                     snprintf(row, sizeof row, "%.10s  %.500s\n", json_string(h, "lastUsedDate") ? json_string(h, "lastUsedDate") : "",
                              json_string(h, "password") ? json_string(h, "password") : "");
                     buf_str(&b, row);
+                    wipe(row, sizeof row);
                 }
             else {
                 char row[80];
@@ -676,8 +938,13 @@ static void draw_detail(Json *it, int x, int y, int w)
             char shown_code[48];
             snprintf(shown_code, sizeof shown_code, "%.3s %s   %2d s", code, code + 3, left);
             detail_row("Code", shown_code, x, &y, cells, H_COPY_CODE, 0, false);
-            float bar = (float)(cells - 20) * (float)cw * (float)left / (float)period;   /* time left, drawn */
-            fill(left <= 5 ? G_WARNING : G_SEP, (float)(x + 12 * cw), (float)(y - lh / 2 - 2), bar, 2);
+            wipe(shown_code, sizeof shown_code);
+            wipe(code, sizeof code);
+            float track_w = (float)(cells - 20) * (float)cw;
+            float bar = track_w * (float)left / (float)(period > 0 ? period : 30);
+            fill(G_SEP, (float)(x + 12 * cw), (float)(y - lh / 2 - 2), track_w, 4);
+            fill(left <= 5 ? G_WARNING_FILL : G_SUCCESS_FILL, (float)(x + 12 * cw), (float)(y - lh / 2 - 2), bar, 4);
+            wipe(code, sizeof code);
         } else if (item_totp(it)) detail_row("Code", "the authenticator key does not read", x, &y, cells, H_ROW, 0, false);
         Json *uris = json_get(login, "uris");
         int k = 0;
@@ -751,6 +1018,13 @@ static void draw_main(void)
         button(filter_name[f], (float)fx, (float)(lh / 2), H_FILTER, f, (int)filter == f);
         fx += (int)(strlen(filter_name[f]) + 2) * cw;
     }
+    size_t nissues = audit_doc ? json_count(json_get(audit_doc, "issues")) : 0;
+    char hbtn[48];
+    if (audit_sum.leaked) snprintf(hbtn, sizeof hbtn, "■ Health (%zu)", nissues);
+    else if (nissues) snprintf(hbtn, sizeof hbtn, "▲ Health (%zu)", nissues);
+    else snprintf(hbtn, sizeof hbtn, "● Health");
+    int hbw = ((int)utf8_cells(hbtn) + 2) * cw;
+    button(hbtn, (float)(out_w - 7 * cw - hbw), (float)(lh / 2), H_HEALTH, 0, audit_shown);
     button("Lock", (float)(out_w - 6 * cw), (float)(lh / 2), H_LOCK, 0, false);
     int y = th, lw = list_width(), rh = row_height(), rows = (out_h - th - 2 * lh) / rh;
     if (sel < top) top = sel;
@@ -766,7 +1040,11 @@ static void draw_main(void)
         int t = item_type(it);
         char second[300];
         snprintf(second, sizeof second, "%s", user && *user ? user : t >= 2 && t <= 4 ? kinds[t] : "");
-        draw_fit(name ? name : "", G_TEXT, cw, ry + lh / 6, lw / cw - 2);
+        unsigned hf = (t == ITEM_LOGIN && !item_trashed(it)) ? audit_flags_for(it, NULL) : 0;
+        const char *tag = (hf & VAULT_HEALTH_LEAKED) ? "■ LEAK" : (hf & VAULT_HEALTH_REUSED) ? "▲ REUSE" : hf ? "▲ WEAK" : NULL;
+        int tag_cells = tag ? (int)utf8_cells(tag) + 2 : 0;
+        draw_fit(name ? name : "", G_TEXT, cw, ry + lh / 6, lw / cw - 2 - tag_cells);
+        if (tag) draw_str(tag, (hf & VAULT_HEALTH_LEAKED) ? G_ERROR : G_WARNING, lw - tag_cells * cw + cw, ry + lh / 6);
         draw_fit(second, G_SECONDARY, cw, ry + lh / 6 + lh, lw / cw - 2);
         hit(0, (float)ry, (float)lw, (float)rh, H_ROW, (int)i, NULL);
     }
@@ -779,9 +1057,11 @@ static void draw_main(void)
         draw_fit(banner, G_WARNING, dx, th + lh / 2 + lh / 2, dw / cw);
     }
     if (sel < shown_count) draw_detail(shown[sel], dx, th + lh + (banner[0] ? 3 * lh : 0), dw);
-    char count[64];
-    snprintf(count, sizeof count, "%zu of %zu", shown_count, json_count(vault_items(&v)));
-    draw_str(count, G_BOUNDARY, cw, out_h - lh - lh / 3);
+    char count[160];
+    snprintf(count, sizeof count, "%zu of %zu  ·  Format %d · %s%s", shown_count, json_count(vault_items(&v)), v.format,
+             vault_has_code(&v) ? "● PQ recovery" : "○ no recovery",
+             vault_has_keyfile(&v) ? " · ● keyfile" : "");
+    draw_fit(count, vault_has_code(&v) ? G_READING : G_BOUNDARY, cw, out_h - lh - lh / 3, lw / cw - 1);
 }
 
 static void draw_edit(void)
@@ -851,14 +1131,16 @@ static void draw_help(void)
         "Ctrl+R       Show or hide the secrets",
         "Ctrl+N       New login (a note, card or identity in their lists)",
         "F2           Edit             Delete  to the trash (twice)",
-        "Ctrl+G       Make a password  Ctrl+L  lock",
+        "Ctrl+G       Make a password  Ctrl+L  lock   Ctrl+H  password health audit",
         "Ctrl+1..7    All, Favorites, Logins, Notes, Cards, Identities, Trash",
         "Esc          Clear the search  Esc Esc  close (locks)",
         "F1           Show or hide this    T  run the self-test (a report to send)",
+        "             H  password health audit (offline: leaked, weak, reused)",
         "             C  save a copy elsewhere    K  check a copy you kept",
         "             R  a recovery code (master password first)",
         "             I  import an export: Bitwarden .json (plain or password-protected), CSV",
         "             P  on the code shown: save a page to print", "",
+        "Lock screen: Ctrl+K chooses a 256-bit keyfile, Ctrl+X clears it.",
         "The vault locks after 15 minutes without input.",
         "Every save keeps a backup; a damaged vault opens from the newest good one."};
     int rows = (int)SDL_arraysize(lines) + 1, pad = 2 * cw, w = SDL_min(out_w - 2 * cw, 66 * cw), h = rows * lh + 2 * pad;
@@ -930,6 +1212,18 @@ static void draw_copycheck(void)
                 ck_opens ? "Enter  merge it into this vault    Up / Down  scroll    Esc  close" : "Up / Down  scroll    Esc  close");
 }
 
+static void draw_audit(void)
+{
+    size_t nissues = audit_doc ? json_count(json_get(audit_doc, "issues")) : 0;
+    char title[160];
+    if (audit_sum.leaked) snprintf(title, sizeof title, "■ Password health: %zu leaked, %zu weak, %zu reused", audit_sum.leaked, audit_sum.weak, audit_sum.reused);
+    else if (nissues) snprintf(title, sizeof title, "▲ Password health: %zu weak, %zu reused", audit_sum.weak, audit_sum.reused);
+    else snprintf(title, sizeof title, "● Password health: all %zu logins OK", audit_sum.logins);
+    draw_report(title, audit_sum.leaked ? G_ERROR : nissues ? G_WARNING : G_SUCCESS,
+                audit_report.data ? audit_report.data : "No logins checked.",
+                "Up / Down  scroll    Esc  close");
+}
+
 
 static void make_code(void)
 {
@@ -952,11 +1246,11 @@ static void make_code_now(void)
     char made[VAULT_CODE_TEXT], error[600];
     if (!vault_code_new(&v, NULL, 0, made, error, sizeof error)) { say(G_ERROR, "%s", error); return; }
     code_had = had;
-    snprintf(code_text, sizeof code_text, "%s\n\nWrite it on paper and keep it apart from this computer: whoever has it opens the vault.\n"
+    snprintf(sec->code_text, sizeof sec->code_text, "%s\n\nWrite it on paper and keep it apart from this computer: whoever has it opens the vault.\n"
              "If the master password is forgotten: Ctrl+R on the lock screen, this code, then a new master password.%s", made,
              had ? "\nThe code made before opens only backups made before now." :
-                   "\nFrom now on, this vault opens only in vault 0.5.0 or later (0.4.4 to 0.4.6 leave it as it is; 0.4.3 and before "
-                   "would take it for damage).");
+                   "\nThis 256-bit post-quantum (ML-KEM-1024) recovery code keeps working across master password changes "
+                   "(format 4, vault 0.8.0 or later).");
     wipe(made, sizeof made);
     code_shown = true;
     st_top = 0;
@@ -968,14 +1262,14 @@ static void keep_code(void)
     char error[600];
     if (!vault_code_keep(&v, error, sizeof error)) { say(G_ERROR, "%.900s", error); return; }
     code_shown = false;
-    wipe(code_text, sizeof code_text);
+    wipe(sec->code_text, sizeof sec->code_text);
     if (error[0]) say(G_WARNING, "%.900s", error);   /* in force, but something after it went wrong */
     else say(G_SUCCESS, "%sThe new recovery code is in force", NULL);
 }
 
 static void draw_code(void)
 {
-    draw_report("Recovery code: shown this once", G_WARNING, code_text,
+    draw_report("Recovery code: shown this once", G_WARNING, sec->code_text,
                 "Enter  written down or printed: it takes effect    P  save a page to print    Esc  no new code");
 }
 
@@ -984,15 +1278,15 @@ static void write_sheet(void)
 {
     char code[VAULT_CODE_TEXT], sheet[VAULT_SHEET_TEXT];
     if (!code_shown) { say(G_WARNING, "%sNo code is shown: the page was not written", NULL); return; }
-    snprintf(code, sizeof code, "%.*s", VAULT_CODE_TEXT - 1, code_text);
+    snprintf(code, sizeof code, "%.*s", VAULT_CODE_TEXT - 1, sec->code_text);
     int fd = vault_code_sheet(code, vault_path, (int64_t)time(NULL), sheet, sizeof sheet) ?
-             open(picked, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
+             open(picked_ready, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
     size_t n = strlen(sheet);
     bool written = fd >= 0 && !fchmod(fd, 0600) && write(fd, sheet, n) == (ssize_t)n && !fsync(fd);
     if (fd >= 0) close(fd);
     wipe(code, sizeof code); wipe(sheet, sizeof sheet);
-    if (written) say(G_SUCCESS, "Page written to %.900s: print it, keep the paper apart from this computer, then delete the file", picked);
-    else say(G_ERROR, "The page was not written to %.900s", picked);
+    if (written) say(G_SUCCESS, "Page written to %.900s: print it, keep the paper apart from this computer, then delete the file", picked_ready);
+    else say(G_ERROR, "The page was not written to %.900s", picked_ready);
 }
 
 static void draw_setup_copy(void)
@@ -1008,12 +1302,17 @@ static void merge_checked(void)   /* restore: the checked copy's items brought i
 {
     size_t added = 0, updated = 0, conflicts = 0;
     char error[1000], done[200];
-    if (!vault_merge_copy(&v, picked, &added, &updated, &conflicts, error, sizeof error)) { say(G_ERROR, "%.1000s", error); return; }
+    if (!vault_merge_copy(&v, picked_ready, &added, &updated, &conflicts, error, sizeof error)) { say(G_ERROR, "%.1000s", error); return; }
     if (!save()) return;
     ck_shown = false;
     snprintf(done, sizeof done, "Merged: %zu new, %zu newer, %zu kept both ways (the older named \"(conflict copy)\")", added, updated, conflicts);
     say(G_SUCCESS, "%s", done);
     refresh();
+}
+
+static bool modal_open(void)
+{
+    return asking || st_shown || audit_shown || ck_shown || im_shown || code_shown || setup_copy || help;
 }
 
 static void render(void)
@@ -1023,11 +1322,12 @@ static void render(void)
     if (screen == LOCKED) draw_locked();
     else if (screen == EDIT) draw_edit();
     else draw_main();
-    if (screen == GENERATOR) draw_generator();
+    if (screen == GENERATOR) { hit_count = 0; draw_generator(); }
     if (notice[0]) {
         fill(G_RECESSED, 0, (float)(out_h - lh - lh / 2), (float)out_w, (float)(lh + lh / 2));
         draw_fit(notice, notice_colour, screen == MAIN ? list_width() + 2 * cw : 2 * cw, out_h - lh - lh / 4, out_w / cw - 4);
     }
+    if (modal_open()) hit_count = 0;   /* modal overlays block all background hits */
     if (asking) {
         int w = SDL_min(out_w - 4 * cw, 64 * cw), x = (out_w - w) / 2, y = out_h / 3;
         fill(G_SEP, (float)(x - 1), (float)(y - 1), (float)(w + 2), (float)(6 * lh + 2));
@@ -1039,6 +1339,7 @@ static void render(void)
         draw_fit("Enter goes on · Esc gives up", G_SECONDARY, x + 2 * cw, y + 4 * lh + lh / 2, w / cw - 4);
     }
     if (st_shown) draw_selftest();
+    if (audit_shown) draw_audit();
     if (ck_shown) draw_copycheck();
     if (im_shown) draw_report(im_ok ? "Imported" : "Not imported", im_ok ? G_SUCCESS : G_ERROR, im_text, "Up / Down  scroll    Esc  close");
     if (code_shown) draw_code();
@@ -1054,7 +1355,7 @@ static Json *current(void) { return screen == MAIN && sel < shown_count ? shown[
 static void copy_code(Json *it)
 {
     char code[16];
-    if (it && totp_code(item_totp(it), (int64_t)time(NULL), code, sizeof code, NULL, NULL)) copy("The code", code);
+    if (it && totp_code(item_totp(it), (int64_t)time(NULL), code, sizeof code, NULL, NULL)) { copy("The code", code); wipe(code, sizeof code); }
     else say(G_WARNING, "%sNo authenticator code here", NULL);
 }
 
@@ -1102,7 +1403,7 @@ static void import_picked(const char *password)
 {
     if (!unlocked) { say(G_WARNING, "%sUnlock first: an import goes into the open vault", NULL); return; }
     char report[1200];
-    bool ask = false, ok = import_file_password(&v, picked, password, &ask, report, sizeof report);
+    bool ask = false, ok = import_file_password(&v, picked_ready, password, &ask, report, sizeof report);
     if (ask) {
         ask_why = password ? "Wrong file password: type it again" : "File password of this Bitwarden export (set when exported)";
         asking = true;
@@ -1112,7 +1413,7 @@ static void import_picked(const char *password)
         if (password) say(G_ERROR, "%.900s", report);
     } else if (!ok || save()) {
         im_ok = ok;
-        snprintf(im_text, sizeof im_text, "%.1200s%s%.400s%s", report, ok ? ".\n\nDelete " : "", ok ? picked : "",
+        snprintf(im_text, sizeof im_text, "%.1200s%s%.400s%s", report, ok ? ".\n\nDelete " : "", ok ? picked_ready : "",
                  !ok ? "" : password ? " now: it holds every password behind its file password alone." : " now: it is not encrypted.");
         im_shown = true;
         st_top = 0;
@@ -1161,6 +1462,13 @@ static void act(const Hit *h)
     case H_TRASH: trash_current(); break;
     case H_RESTORE: if (it) { vault_trash(&v, it, false); if (save()) say(G_SUCCESS, "Restored %s", json_string(it, "name")); refresh(); } break;
     case H_LOCK: lock(); break;
+    case H_HEALTH: if (unlocked) { refresh_audit(); audit_shown = !audit_shown; st_top = 0; } break;
+    case H_KF_PICK: SDL_ShowOpenFileDialog(picked_file, (void *)(intptr_t)PICK_KEYFILE, win, KEY_FILES, 1, NULL, false); break;
+    case H_KF_NEW: SDL_ShowSaveFileDialog(picked_file, (void *)(intptr_t)PICK_NEW_KEYFILE, win, KEY_FILES, 1, NULL); break;
+    case H_KF_CLEAR: keyfile_path[0] = 0; say(G_SECONDARY, "%sKeyfile cleared", NULL); break;
+    case H_MADE_MAKE: if (creating) make_one(); break;
+    case H_MADE_KIND: if (creating) { made_chars = !made_chars; make_one(); } break;
+    case H_MADE_USE: if (creating && !made_gone) use_made(); break;
     case H_NEW: new_item(); break;
     case H_GEN: open_generator(h->arg == 1); break;
     case H_FIELD:
@@ -1194,12 +1502,13 @@ static void key(const SDL_KeyboardEvent *e)
         }
         else if (help) help = false;
         else if (st_shown) st_shown = false;
+        else if (audit_shown) audit_shown = false;
         else if (ck_shown) ck_shown = false;
         else if (im_shown) im_shown = false;
         else if (setup_copy) { setup_copy = false; say(G_SECONDARY, "%sNot now: F1, then C saves a copy elsewhere", NULL); }
         else if (code_shown) {
             code_shown = false;
-            wipe(code_text, sizeof code_text);
+            wipe(sec->code_text, sizeof sec->code_text);
             say(G_SECONDARY, "%s", code_had ? "No new code: the one made before still opens the vault" : "No code was made");
         }
         else if (screen == GENERATOR) screen = gen_into_edit ? EDIT : unlocked ? MAIN : LOCKED;
@@ -1211,6 +1520,7 @@ static void key(const SDL_KeyboardEvent *e)
     esc2_other(&escape_key);
     if (k == SDLK_F1) { if (!e->repeat) help = !help; dirty = 1; return; }
     if (help && k == SDLK_T) { help = false; selftest_start(); dirty = 1; return; }
+    if (help && k == SDLK_H && unlocked && screen != LOCKED) { help = false; refresh_audit(); audit_shown = true; st_top = 0; dirty = 1; return; }
     if (help && k == SDLK_R && unlocked && screen != LOCKED) { help = false; make_code(); dirty = 1; return; }
     if (help && k == SDLK_C) { help = false; SDL_ShowSaveFileDialog(picked_file, (void *)(intptr_t)PICK_SAVE, win, VAULT_FILES, 1, NULL); return; }
     if (help && k == SDLK_K) { help = false; SDL_ShowOpenFileDialog(picked_file, (void *)(intptr_t)PICK_CHECK, win, VAULT_FILES, 1, NULL, false); return; }
@@ -1222,7 +1532,7 @@ static void key(const SDL_KeyboardEvent *e)
         return;
     }
     if (code_shown && k == SDLK_P) { SDL_ShowSaveFileDialog(picked_file, (void *)(intptr_t)PICK_SHEET, win, PAGE_FILES, 1, NULL); return; }
-    if (st_shown || ck_shown || code_shown || im_shown) {
+    if (st_shown || audit_shown || ck_shown || code_shown || im_shown) {
         if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && code_shown) keep_code();
         else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && st_shown) copy_report();
         else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && ck_opens) merge_checked();
@@ -1240,7 +1550,13 @@ static void key(const SDL_KeyboardEvent *e)
         return;
     }
     if (screen == LOCKED) {
+        if (creating && made_gone) { if (k == SDLK_RETURN || k == SDLK_KP_ENTER || (k == SDLK_G && ctrl)) make_one(); return; }
+        if (creating && ctrl && k == SDLK_G) { make_one(); return; }
+        if (creating && ctrl && k == SDLK_T) { made_chars = !made_chars; make_one(); return; }
+        if (creating && ctrl && k == SDLK_U) { use_made(); return; }
         if (k == SDLK_TAB && (creating || renewing)) { on_again = !on_again; dirty = 1; return; }
+        if (k == SDLK_K && ctrl && !recovering) { SDL_ShowOpenFileDialog(picked_file, (void *)(intptr_t)PICK_KEYFILE, win, KEY_FILES, 1, NULL, false); return; }
+        if (k == SDLK_X && ctrl && !recovering && keyfile_path[0]) { keyfile_path[0] = 0; say(G_SECONDARY, "%sKeyfile cleared", NULL); return; }
         if (k == SDLK_R && ctrl && !creating && !renewing) { recovering = !recovering; field_clear(&sec->password); dirty = 1; return; }
         if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { try_unlock(); on_again = false; }
         else field_key((creating || renewing) && on_again ? &sec->again : &sec->password, k, e->mod, false);
@@ -1289,6 +1605,7 @@ static void key(const SDL_KeyboardEvent *e)
     else if (ctrl && k == SDLK_R) guarded(H_REVEAL, 0);
     else if (ctrl && k == SDLK_N) new_item();
     else if (ctrl && k == SDLK_G) open_generator(false);
+    else if (ctrl && k == SDLK_H) { refresh_audit(); audit_shown = true; st_top = 0; }
     else if (ctrl && k == SDLK_L) lock();
     else if (ctrl && k >= SDLK_1 && k <= SDLK_7) { filter = (int)(k - SDLK_1); sel = 0; refresh(); }
     else if (k == SDLK_F2 && it) guarded(H_EDIT, 0);
@@ -1302,7 +1619,7 @@ static void key(const SDL_KeyboardEvent *e)
 
 static void text(const char *t)
 {
-    if (help || st_shown) return;
+    if (help || st_shown || audit_shown || ck_shown || code_shown || im_shown || setup_copy) return;
     if (asking) { field_insert(&sec->reprompt, t, false); dirty = 1; return; }
     if (screen == EDIT && ef[ef_focus].kind != K_FAVORITE && ef[ef_focus].kind != K_REPROMPT) field_insert(&sec->edit[ef_focus], t, ef[ef_focus].multiline);
     else if (screen == MAIN) { field_insert(&sec->search, t, false); refresh(); }
@@ -1317,11 +1634,12 @@ static void event(SDL_Event *e)
     case SDL_EVENT_KEY_DOWN: last_input = SDL_GetTicks(); key(&e->key); break;
     case SDL_EVENT_TEXT_INPUT:
         last_input = SDL_GetTicks();
-        if (screen == LOCKED && !help) { field_insert((creating || renewing) && on_again ? &sec->again : &sec->password, e->text.text, false); dirty = 1; }
+        if (screen == LOCKED && !help && !(creating && made_gone)) { field_insert((creating || renewing) && on_again ? &sec->again : &sec->password, e->text.text, false); dirty = 1; }
         else text(e->text.text);
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         last_input = SDL_GetTicks();
+        if (modal_open()) break;   /* no click-through to background controls while a modal is open */
         for (int i = hit_count - 1; i >= 0; i--)
             if (e->button.x >= hits[i].x && e->button.x < hits[i].x + hits[i].w && e->button.y >= hits[i].y && e->button.y < hits[i].y + hits[i].h) {
                 act(&hits[i]);
@@ -1329,7 +1647,13 @@ static void event(SDL_Event *e)
             }
         break;
     case SDL_EVENT_MOUSE_WHEEL:
-        if (screen == MAIN && shown_count) {
+        if (st_shown || audit_shown || ck_shown || im_shown) {
+            int d = e->wheel.y > 0 ? -3 : 3;
+            st_top = st_top + d > 0 ? st_top + d : 0;
+            dirty = 1;
+        } else if (modal_open()) {
+            /* modal blocks background list scrolling */
+        } else if (screen == MAIN && shown_count) {
             int d = e->wheel.y > 0 ? -3 : 3;
             sel = (size_t)SDL_clamp((long)sel + d, 0, (long)shown_count - 1);
             dirty = 1;
@@ -1356,6 +1680,7 @@ static void tick(void)
     }
     if (unlocked && SDL_GetTicks() - last_input > (Uint64)LOCK_MINUTES * 60000) { lock(); say(G_SECONDARY, "%sLocked after 15 minutes without input", NULL); }
     if (notice[0] && SDL_GetTicks() - notice_at > 8000) { notice[0] = 0; dirty = 1; }
+    if (sec->made[0] && SDL_GetTicks() - made_at >= (Uint64)made_seconds * 1000) made_forget(true);   /* row 17: wiped after 5 min */
     Json *it = current();
     if (it && item_totp(it)) dirty = 1;
 }
@@ -1364,15 +1689,26 @@ int main(int argc, char **argv)
 {
     prctl(PR_SET_DUMPABLE, 0);
     setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});
-    if (argc > 2 && !strcmp(argv[1], "--vault")) snprintf(vault_path, sizeof vault_path, "%s", argv[2]);
-    else if (argc > 1) { fprintf(stderr, "usage: vault-gui [--vault PATH]\n"); return 2; }
-    else vault_default_path(vault_path, sizeof vault_path);
+    bool vault_given = false, kf_given = false;
+    for (int i = 1; i < argc; ) {
+        if (i + 1 < argc && !strcmp(argv[i], "--vault")) { snprintf(vault_path, sizeof vault_path, "%s", argv[i + 1]); vault_given = true; i += 2; }
+        else if (i + 1 < argc && !strcmp(argv[i], "--keyfile")) { snprintf(keyfile_path, sizeof keyfile_path, "%s", argv[i + 1]); kf_given = true; i += 2; }
+        else { fprintf(stderr, "usage: vault-gui [--vault PATH] [--keyfile PATH]\n"); return 2; }
+    }
+    if (!vault_given) vault_default_path(vault_path, sizeof vault_path);
+    if (!kf_given) {
+        const char *env_kf = getenv("VAULT_KEYFILE");
+        if (env_kf && *env_kf) snprintf(keyfile_path, sizeof keyfile_path, "%s", env_kf);
+    }
     vault_real_path(vault_path, vault_path, sizeof vault_path);
     sec = mmap(NULL, sizeof *sec, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (sec == MAP_FAILED) return 1;
     mlock(sec, sizeof *sec);
 #ifdef MADV_DONTDUMP
     madvise(sec, sizeof *sec, MADV_DONTDUMP);
+#endif
+#ifdef MADV_WIPEONFORK
+    madvise(sec, sizeof *sec, MADV_WIPEONFORK);
 #endif
     gen = GEN_DEFAULT;
     SDL_SetHint(SDL_HINT_APP_ID, "vault");

@@ -1,4 +1,4 @@
-/* Generated from palette.json (GUI 4.0.0) by tools/palette.py. Do not edit: run python3 tools/palette.py. */
+/* Generated from palette.json (GUI 4.0.0) by tools/palette.c. Do not edit: run ./build/palette. */
 #ifndef VAULT_PALETTE_H
 #define VAULT_PALETTE_H
 #define GUI_STANDARD "GUI 4.0.0"

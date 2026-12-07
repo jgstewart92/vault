@@ -72,7 +72,7 @@ function locked(s) {
 
 // The master password forgotten: the recovery code opens the vault inside Firefox, then a new master password is set.
 function byCode() {
-  const code = el("input", { type: "password", placeholder: "Recovery code (eight groups of four)", id: "code" });
+  const code = el("input", { type: "password", placeholder: "Recovery code (fourteen groups of four)", id: "code" });
   const go = async () => {
     message("Opening (a few seconds)…");
     const r = await ask({ cmd: "unlock", code: code.value, zone: zone() });
@@ -104,6 +104,44 @@ function newPassword() {
 }
 
 let pageTab = null;   // the page this popup is over
+let totpTimer = null;
+let auditMap = new Map();
+
+function stopTotpMeter() {
+  if (totpTimer) clearInterval(totpTimer);
+  totpTimer = null;
+  const meter = $("totp-meter");
+  if (meter) meter.replaceChildren();
+}
+
+function showTotpMeter(seconds, period) {
+  stopTotpMeter();
+  const meter = $("totp-meter");
+  if (!meter || !seconds || seconds <= 0) return;
+  const total = Math.max(1, period || 30);
+  let left = seconds;
+  const label = el("div", { class: "totp-label" });
+  const fill = el("div", { class: "totp-fill" });
+  meter.replaceChildren(el("div", { class: "totp-meter" }, label, el("div", { class: "totp-track" }, fill)));
+  const draw = () => {
+    if (left <= 0) { stopTotpMeter(); return; }
+    label.textContent = `Code valid for ${left} s`;
+    fill.style.width = `${Math.max(0, Math.min(100, Math.round((left / total) * 100)))}%`;
+    fill.className = left <= 5 ? "totp-fill low" : "totp-fill";
+    left--;
+  };
+  draw();
+  totpTimer = setInterval(draw, 1000);
+}
+
+function findingTagText(f) {
+  const t = [];
+  if (f.leaked) t.push("■ LEAKED");
+  if (f.reused) t.push(`▲ REUSED (${f.reuseCount || 2}×)`);
+  if (f.short) t.push("▲ SHORT");
+  if (f.run) t.push("▲ RUN");
+  return t.join("  ");
+}
 
 // An item that asks for the master password again: asked here, once per popup.
 const verified = new Map();
@@ -130,6 +168,7 @@ function itemRow(item) {
     if (item.reprompt && r.ok && master) verified.set(item.id, master);
     if (!r.ok && /reprompt/.test(r.error || "")) { verified.delete(item.id); message("Wrong master password", "error"); return; }
     if (type === "fill" && r.ok) { if (r.result === "filled") window.close(); else message(r.result, "error"); return; }
+    if (r.ok && field === "code" && r.seconds) showTotpMeter(r.seconds, r.period);
     message(r.ok ? (field === "code" ? "Code copied" : field === "username" ? "User copied" : "Password copied") + " (cleared in 30 s)" : r.error,
             r.ok ? "ok" : "error");
   };
@@ -137,15 +176,23 @@ function itemRow(item) {
                    el("button", { onclick: () => act("copy", "username") }, "User"),
                    el("button", { onclick: () => act("copy", "password") }, "Pass")];
   if (item.totp) buttons.push(el("button", { onclick: () => act("copy", "code") }, "Code"));
-  return el("div", { class: "row" }, el("div", { class: "who" }, el("div", { class: "name" }, item.name),
-                                              el("div", { class: "user" }, item.username || "")), ...buttons);
+  const whoKids = [el("div", { class: "name" }, item.name), el("div", { class: "user" }, item.username || "")];
+  const f = auditMap.get(item.id);
+  if (f) whoKids.push(el("div", { class: "health-tag " + (f.leaked ? "error" : "warn") }, findingTagText(f)));
+  return el("div", { class: "row" }, el("div", { class: "who" }, ...whoKids), ...buttons);
 }
 
 async function unlocked(note) {
+  stopTotpMeter();
+  auditMap = new Map();
   const tab = pageTab = await send({ type: "tab" });
   const matches = el("div"), results = el("div");
   const search = el("input", { type: "search", placeholder: "Search the vault" });
-  const parts = [];
+  const healthPanel = el("div", { id: "health-panel", class: "health-panel" });
+  healthPanel.hidden = true;
+  const healthBtn = el("button", { id: "health-btn" }, "Health");
+  const statusBar = el("div", { id: "status-bar", class: "status-bar" });
+  const parts = [statusBar];
   const pending = await send({ type: "pending" });
   if (pending) {
     let host = pending.url;
@@ -168,7 +215,10 @@ async function unlocked(note) {
   parts.push(el("div", { class: "label" }, "This site"), matches, search, results,
              el("div", { class: "bar" },
                el("button", { onclick: async () => { const r = await send({ type: "generate" }); message(r.ok ? "A new password is copied (cleared in 30 s)" : r.error, r.ok ? "ok" : "error"); } }, "New password"),
-               el("button", { onclick: async () => { await ask({ cmd: "lock" }); start(); } }, "Lock"), selftestButton()),
+               healthBtn,
+               el("button", { onclick: async () => { stopTotpMeter(); await ask({ cmd: "lock" }); start(); } }, "Lock"), selftestButton()),
+             healthPanel,
+             el("div", { id: "totp-meter" }),
              el("p", { id: "message" }));
   if (builtIn) {
     const c = await ask({ cmd: "copies" });   // the record beside the vault: when the last copy was made
@@ -185,6 +235,37 @@ async function unlocked(note) {
   }
   show(...parts);
   if (note) message(note, "error");
+  const st = await ask({ cmd: "status" });
+  if (st.ok && st.unlocked) {
+    const kf = st.hasKeyfile ? " · Keyfile" : "";
+    const fmt = st.format || 0;
+    const badge = fmt >= 4 && st.hasCode ? `● Format ${fmt} · PQ recovery${kf}`
+                : fmt >= 4 ? `○ Format ${fmt} · No recovery code${kf}`
+                : fmt > 0 ? `▲ Legacy format ${fmt}${kf}` : `○ Unlocked${kf}`;
+    statusBar.replaceChildren(el("span", { class: fmt >= 4 && st.hasCode ? "ok" : fmt > 0 && fmt < 4 ? "warn" : "" }, badge));
+  }
+  const aud = await ask({ cmd: "audit" });
+  if (aud.ok && aud.audit) {
+    const a = aud.audit;
+    const list = Array.isArray(a.issues) ? a.issues : [];
+    for (const f of list) if (f && f.id) auditMap.set(f.id, f);
+    if (a.flagged > 0) {
+      healthBtn.textContent = `Health (${a.flagged})`;
+      healthBtn.className = a.leaked > 0 ? "error" : "warn";
+    }
+    const rows = [el("div", { class: a.flagged ? (a.leaked ? "error" : "warn") : "ok" },
+      a.logins === 0 ? "○ No active logins with passwords."
+      : a.flagged === 0 ? `● All ${a.logins} logins look strong.`
+      : `${a.leaked ? "■" : "▲"} ${a.flagged} of ${a.logins} logins need attention (${a.leaked} leaked, ${a.reused} reused, ${a.weak} weak)`)];
+    for (const f of list) {
+      const peers = Array.isArray(f.reusedWith) && f.reusedWith.length ? ` · with ${f.reusedWith.join(", ")}` : "";
+      rows.push(el("div", { class: "health-row" },
+        el("div", {}, f.name || "(unnamed)", f.username ? ` (${f.username})` : ""),
+        el("div", { class: f.leaked ? "error" : "warn" }, findingTagText(f) + peers)));
+    }
+    healthPanel.replaceChildren(...rows);
+  }
+  healthBtn.onclick = () => { healthPanel.hidden = !healthPanel.hidden; };
   const m = await ask({ cmd: "match", url: tab.url });
   if (!m.ok) { message(m.error, "error"); if (m.error === "locked") start(); return; }
   matches.replaceChildren(...(m.items.length ? m.items.map(itemRow) : [el("p", {}, "No login for this site")]));
@@ -202,13 +283,53 @@ async function unlocked(note) {
 
 // ---- the vault file, where Firefox holds it (Firefox for Android) ----
 
-function firstVault() {
+// The first setup's "Make one for me": the core makes it ("suggest"); it is shown here only, never on
+// the clipboard, and Use this password puts it in the two fields: only "Make a new vault" makes the vault. madeSeconds
+// after it was made it is dropped, with the fields that hold it, and the popup shows only Resume, which makes a new one.
+var madeSeconds = 300;   // a property of the window, so a test can shorten it
+let madeTimer = null;
+
+function firstVault(makeOne) {
+  clearInterval(madeTimer);
+  madeTimer = null;
   const a = el("input", { type: "password", placeholder: "Master password" }), b = el("input", { type: "password", placeholder: "Again" });
+  let made = "", madeAt = 0, chars = false;
+  const shown = el("p", { id: "made", class: "made" }), said = el("p", { id: "made-said" });
+  const box = el("div", {}, shown, said,
+                 el("p", { class: "warn" }, "Write it down or keep it in another password manager now: it is the only way in besides the recovery code."),
+                 el("div", { class: "bar" }, el("button", { onclick: () => { if (made) a.value = b.value = made; } }, "Use this password")));
+  box.hidden = true;
+  const another = el("button", { onclick: () => fresh() }, "Make one for me");
+  const kind = el("button", { onclick: () => { chars = !chars; fresh(); } }, "20 characters instead");
+  const forget = gone => {
+    if (made) { if (a.value.includes(made)) a.value = ""; if (b.value.includes(made)) b.value = ""; }
+    made = "";
+    shown.textContent = said.textContent = "";
+    box.hidden = true;
+    clearInterval(madeTimer);
+    madeTimer = null;
+    if (gone) show(el("div", { class: "bar" }, el("button", { onclick: () => firstVault(true) }, "Resume")));
+  };
+  const fresh = async () => {
+    forget(false);
+    const r = await ask({ cmd: "suggest", characters: chars });
+    if (!r.ok) { message(r.error, "error"); return; }
+    made = r.password;
+    madeAt = Date.now();
+    shown.textContent = made;
+    said.textContent = r.said;
+    box.hidden = false;
+    another.textContent = "Another";
+    kind.textContent = chars ? "8 words instead" : "20 characters instead";
+    madeTimer = setInterval(() => { if (Date.now() - madeAt >= madeSeconds * 1000) forget(true); }, 250);
+  };
   const make = async () => {
     if (!a.value) { message("Type a master password.", "error"); return; }
     if (a.value !== b.value) { message("The two do not match.", "error"); return; }
+    const password = a.value;   // read before forget, which empties a field holding the made one
+    forget(false);
     message("Making the vault (a few seconds)…");
-    const r = await ask({ cmd: "create", password: a.value });
+    const r = await ask({ cmd: "create", password });
     a.value = b.value = "";
     if (!r.ok) { message(r.error, "error"); return; }
     setupCopy();
@@ -221,10 +342,12 @@ function firstVault() {
     start();
   });
   show(el("h1", {}, "No vault in Firefox yet"),
-       el("p", {}, "Make one: its master password is the way in. Once it is made, a recovery code (on paper) can be a second way in for a forgotten one."), a, b,
+       el("p", {}, "Make one: its master password is the way in, at least 12 characters. Once it is made, a recovery code (on paper) can be a second way in for a forgotten one."), a, b,
+       el("div", { class: "bar" }, another, kind), box,
        el("div", { class: "bar" }, el("button", { onclick: make }, "Make a new vault")),
        el("p", {}, "Or open a vault file: passwords.vault from the vault program or the Android app."), file,
        el("p", { id: "message" }));
+  if (makeOne) fresh();
 }
 
 function pick(accept, then) {
@@ -303,7 +426,7 @@ async function recoveryCode() {
        el("p", {}, "Write it on paper, or print the page, and keep it away from this phone: whoever has it opens the vault. " +
                    "If the master password is forgotten: Forgot it? on the lock screen, this code, then a new master password."),
        el("p", {}, had ? "The code made before will open only copies saved before now." :
-                         "From now on this vault opens only in vault 0.5.0 or later."),
+                         "This 256-bit post-quantum (ML-KEM-1024) recovery code keeps working after master password changes (format 4, vault 0.8.0 or later)."),
        el("div", { class: "bar" },
          el("button", { onclick: printPage }, "Print a page"),
          el("button", { onclick: async () => {

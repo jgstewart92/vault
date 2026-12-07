@@ -70,7 +70,7 @@ mkdir -p "$repo/build" "$repo/firefox/signed"
 # ptyrun's exit code says nothing of a stop (it reports 0 when the program ends after the script's last line): the
 # cases read sign.sh's own words, "sign: STOPPED" and "sign PASS".
 run() {
-    printf 'expect Keystore password for signer #1\nsend %s\nexpect Enter passphrase for\nsend %s\nexpect Enter passphrase for\nsend %s\n' \
+    printf 'expect Keystore password for signer #1:\nsend %s\nexpect Enter passphrase for "/\nsend %s\nexpect Enter passphrase for "/\nsend %s\n' \
         "$3" "$3" "$3" > "$work/$1.script"
     code=0
     PTYRUN_WAIT=1800 VAULT_RELEASE_KEYS="$2" "$ptyrun" "$work/$1.script" /bin/sh "$repo/release/sign.sh" > "$work/$1.log" 2>&1 || code=$?
@@ -92,7 +92,7 @@ readme() {
 # refused NAME TEXT: sign.sh stopped with TEXT, before any prompt
 refused() {
     run "$1" "$work/keysA" "throwaway-A"
-    if grep -q '^sign: STOPPED' "$work/$1.txt" && grep -qF "$2" "$work/$1.txt" && ! grep -q 'signer #1:' "$work/$1.txt"; then ok "$1: refused ($2)"
+    if grep -q '^sign: STOPPED' "$work/$1.txt" && grep -qF "$2" "$work/$1.txt" && ! grep -q '^Keystore password for signer #1:' "$work/$1.txt"; then ok "$1: refused ($2)"
     else bad "$1: not refused with \"$2\" (exit $code): $(tail -3 "$work/$1.txt")"; fi
 }
 

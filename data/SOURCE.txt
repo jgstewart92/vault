@@ -1,0 +1,16 @@
+Wordlists and common-password data in data/ (public data, treated as data only):
+
+eff_large_wordlist.txt
+  URL: https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt
+  Size: 108800 bytes (7776 words)
+  SHA-256: addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e
+  Licence: Creative Commons Attribution 3.0 Unported (CC-BY-3.0), Electronic Frontier Foundation (see LICENSE-WORDLISTS)
+
+10k-most-common.txt
+  URL: https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10k-most-common.txt
+  Size: 73026 bytes (10001 lines)
+  SHA-256: 68782d6a4a19a4768d5f15dd66bd534e7a33055cc755411e33f16d18c50fdcce
+  Licence: MIT (SecLists, Daniel Miessler; see LICENSE-WORDLISTS)
+
+Regenerating the embedded C headers:
+  make build/gen_wordlists && ./build/gen_wordlists

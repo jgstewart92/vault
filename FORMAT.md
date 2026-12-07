@@ -1,8 +1,11 @@
-# The vault file, formats 1 and 2
+# The vault file, formats 1, 2 and 4
 
 Everything a program needs to read a vault file without vault's code: the bytes, the keys, the document inside, the
-files kept beside it, and what a reader must refuse. All numbers are little-endian. Every vault
-file written by vault 0.1.0 to 0.4.6 is format 1; format 2 (at the end) adds a recovery code.
+files kept beside it, and what a reader must refuse. All numbers are little-endian. Vault 0.8.0 writes format 4 from
+the first save (with variable-length key slots, 16 KiB plaintext padding, optional 256-bit keyfile support, and a
+256-bit post-quantum ML-KEM-1024 recovery slot that survives master password changes), while reading legacy format 1
+(vault 0.1.0 to 0.4.6) and format 2 (vault 0.5.0 to 0.6.3) files unchanged. Format 3 (`vaultv3\n`) is reserved and
+refused as another format.
 
 ## Bytes
 
@@ -333,6 +336,86 @@ old one), nothing is written, the message names which of the two it was, and the
 A copy is checked or merged with the open vault's key: the master key of the secret it was opened with, which opens the
 copy's slot with the same salt. An older format 1 copy of this vault, saved before its first code, has the master
 password's salt and check, so it counts as this vault: save-copy writes over it when it is the older.
+
+## Format 4: unified key slots, 16 KiB padding, optional keyfile and post-quantum recovery
+
+Format 4 is the default format written by vault 0.8.0 from the very first save. Every format 4 file seals its document
+under a random 256-bit data key, pads the JSON plaintext with trailing ASCII spaces to a multiple of 16,384 bytes
+(16 KiB), and stores 1 to 8 variable-length key slots in its header.
+
+| offset | size | what |
+| --- | --- | --- |
+| 0 | 8 | magic and format: the ASCII bytes `vaultv4` and a line feed (`76 61 75 6c 74 76 34 0a`) |
+| 8 | 8 | generation: the save counter (u64) |
+| 16 | 8 | saved: the writer's clock at the save, Unix seconds (i64) |
+| 24 | 24 | nonce of the document's seal, random for each save |
+| 48 | 8 | N: length of the sealed part (u64), padded document length plus 16 |
+| 56 | 4 | S: the number of key slots (u32), 1 to 8 |
+| 60 | L | the S variable-length TLV key slots, back to back (total length L bytes, walked by each slot's length field) |
+| 60 + L | N | sealed: XChaCha20-Poly1305 of the padded document, the 16-byte tag last |
+| 60 + L + N | 32 | SHA-256 of all before it |
+
+The header is bytes 0 to 60 + L - 1, the document seal's associated data. Before sealing, vault appends ASCII space
+bytes (`0x20`, valid JSON trailing whitespace) until the plaintext length is a non-zero multiple of 16,384 bytes
+(16 KiB). Readers accept any valid JSON document inside the seal (padded or not).
+
+Each key slot is a TLV record: `kind` (u32), `len` (u32, at most 4096), followed by `len` body bytes. Every format 4
+file has one master slot (kind 1 or kind 4) and at most one recovery slot (kind 3). Unknown slot kinds are preserved
+on plain saves and dropped when slots are rebuilt for a secret change.
+
+### Slot kind 1 (master password, 116-byte body) and kind 4 (master password + keyfile, 116-byte body)
+
+| offset in body | size | what |
+| --- | --- | --- |
+| 0 | 4 | m: Argon2id memory in KiB (u32) |
+| 4 | 4 | t: Argon2id passes (u32) |
+| 8 | 4 | p: Argon2id lanes (u32) |
+| 12 | 16 | salt |
+| 28 | 16 | check: BLAKE2b-128 keyed with master over `vault check` |
+| 44 | 24 | nonce of the wrap, random for each wrap |
+| 68 | 48 | the 32-byte data key, XChaCha20-Poly1305, the 16-byte tag last |
+
+For kind 1, Argon2id's `secret` parameter is empty. For kind 4, Argon2id's `secret` parameter is the 32-byte digest
+`BLAKE2b-256(key="vault keyfile", keyfile_bytes)` of the keyfile (created with 32 random bytes, 256 bits, mode
+0600, or any non-empty file). Opening a kind 4 vault without a keyfile is refused without counting as a wrong password.
+In both kinds, `wrap = BLAKE2b-256(key=master, "vault wrap")` and the wrap's associated data is the 8-byte magic
+`vaultv4\n`, the 8-byte slot header `(kind, len)`, and body bytes 0 to 67 (84 bytes total).
+
+### Slot kind 3 (post-quantum ML-KEM-1024 recovery code, 3,236-byte body)
+
+| offset in body | size | what |
+| --- | --- | --- |
+| 0 | 4 | m: Argon2id memory in KiB (u32) |
+| 4 | 4 | t: Argon2id passes (u32) |
+| 8 | 4 | p: Argon2id lanes (u32) |
+| 12 | 16 | salt |
+| 28 | 1568 | `ek`: ML-KEM-1024 encapsulation (public) key (FIPS 203), validated by modulus check on read |
+| 1596 | 1568 | `ct`: ML-KEM-1024 ciphertext encapsulating a 32-byte shared secret `ss` to `ek` |
+| 3164 | 24 | nonce of the wrap, random for each wrap |
+| 3188 | 48 | the 32-byte data key, XChaCha20-Poly1305, the 16-byte tag last |
+
+A format 4 recovery code is 35 bytes: 32 random bytes (256 bits) plus a 3-byte check (`BLAKE2b-24` keyed with
+`vault pqcode` over those 32 bytes), encoded in Crockford's base32 as 56 characters (14 groups of 4 joined by `-`). The
+24-bit check catches 99.999994% of typos before running Argon2id.
+
+- Creating a code: Argon2id over the 56 canonical uppercase ASCII characters with `(salt, m, t, p)` produces 64 bytes
+  `(d, z)`. `ML-KEM-1024.KeyGen_internal(d, z)` derives `(ek, dk)`. Only the public encapsulation key `ek` is written
+  into the vault; `dk` is wiped immediately.
+- Wrapping the data key: `(ct, ss) = ML-KEM-1024.Encaps(ek)`, `wrap = BLAKE2b-256(key=ss, "vault pqwrap")`. The
+  32-byte `data_key` is sealed under `wrap` with `nonce` and associated data `vaultv4\n` || slot header (8B) || body
+  bytes 0 to 3187 (3,204 bytes total).
+- Surviving master password changes: when the master password is changed, vault generates a fresh random 256-bit
+  `data_key` (so an old master password plus an old backup still cannot decrypt new saves), writes the new master slot,
+  and automatically re-encapsulates the new `data_key` to the existing slot's public `ek` with a fresh `ct` and `nonce`.
+  The printed recovery code keeps working without needing to re-type or re-print it. Replacing the recovery
+  code generates a new keypair and `data_key`, invalidating the old code for all subsequent saves.
+- Opening by recovery code: Argon2id re-derives `(d, z)` -> `(ek', dk)`, verifies `ek' == ek` in constant time (a
+  mismatch is reported as a wrong recovery code, not damage), decapsulates `ss = ML-KEM-1024.Decaps(dk, ct)`, derives
+  `wrap`, and unseals `data_key`.
+
+Which file starts with what: bytes 0 to 7 equal to `vaultv1\n`, `vaultv2\n`, or `vaultv4\n` select format 1, 2, or 4.
+Any other `vaultv`, digits and a line feed (including `vaultv3\n`) is refused as another format, unless byte 6 is a
+single digit whose checksum fits when read as `'1'`, `'2'`, or `'4'` (damage to byte 6).
 
 ## Checking a reader
 

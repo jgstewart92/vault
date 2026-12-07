@@ -51,7 +51,7 @@ JNIEXPORT jbyteArray JNICALL Java_org_jste_vault_Native_request(JNIEnv *env, jcl
     (void)c;
     size_t n;
     char *in = bytes_of(env, request, &n);
-    Buf out = {0};
+    Buf out = {.secret = true};
     pthread_mutex_lock(&one);
     if (in) session_request(in, n, true, &out);
     pthread_mutex_unlock(&one);

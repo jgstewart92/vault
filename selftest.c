@@ -1,5 +1,6 @@
 #include "selftest.h"
 #include "crypto.h"
+#include "crypto_pq.h"
 #include "nfc.h"
 #include "tools.h"
 #include "vault.h"
@@ -46,6 +47,11 @@ static const char PW_SCRIPTS[] = "\xd0\xbf\xd0\xb0\xd1\x80\xd0\xbe\xd0\xbb\xd1\x
                                  "\xe5\xaf\x86\xe7\xa0\x81 \xf0\x9f\x94\x91";
 static const char PW_TYPED[] = "cafe\xcc\x81 cre\xcc\x80me";
 static const char PW_TYPED_COMPOSED[] = "caf\xc3\xa9 cr\xc3\xa8me";
+/* The synthetic samples made here: long enough for the minimum a new master password needs; the typed one
+   decomposed as some keyboards send it, and composed. */
+static const char PW_SAMPLE[] = "golden one sample";
+static const char PW_SAMPLE_TYPED[] = "cafe\xcc\x81 cre\xcc\x80me sample";
+static const char PW_SAMPLE_COMPOSED[] = "caf\xc3\xa9 cr\xc3\xa8me sample";
 
 enum { SAMPLE_KIB = 1024, KEY_SECONDS_SAID = 10 };   /* samples' key setting; a key setting slower than this is said (chosen) */
 
@@ -191,6 +197,34 @@ static void known_answers(Run *r)
     bool made = argon2id(pw, 32, salt, 16, secret, 8, ad, 12, 32, 3, 4, out, 32);
     if (made) answer(r, "K9", "Argon2id (RFC 9106)", out, "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659", t);
     else result(r, "K9", "Argon2id (RFC 9106)", "the published answer", "no memory for 32 KiB", false, now_ms() - t);
+
+    t = now_ms();
+    uint8_t sha3_got[32], sha3_want[32];
+    sha3_256("abc", 3, sha3_got);
+    unhex("3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", sha3_want);
+    bool sha3_ok = !memcmp(sha3_got, sha3_want, 32);
+    size_t pq_sz = MLKEM1024_EK + MLKEM1024_DK + MLKEM1024_CT;
+    uint8_t *pq_buf = malloc(pq_sz), ss1[MLKEM1024_SS], ss2[MLKEM1024_SS], ss3[MLKEM1024_SS];
+    bool kem_ok = false, rej_ok = false;
+    if (pq_buf) {
+        uint8_t *ek = pq_buf, *dk = pq_buf + MLKEM1024_EK, *ct = dk + MLKEM1024_DK;
+        if (mlkem1024_keypair(ek, dk) && mlkem1024_encaps(ek, MLKEM1024_EK, ct, ss1) &&
+            mlkem1024_decaps(dk, MLKEM1024_DK, ct, MLKEM1024_CT, ss2) && !memcmp(ss1, ss2, MLKEM1024_SS)) {
+            kem_ok = true;
+            ct[0] ^= 1;
+            if (mlkem1024_decaps(dk, MLKEM1024_DK, ct, MLKEM1024_CT, ss3) && memcmp(ss1, ss3, MLKEM1024_SS) != 0)
+                rej_ok = true;
+        }
+        wipe(pq_buf, pq_sz);
+        free(pq_buf);
+    }
+    wipe(ss1, sizeof ss1); wipe(ss2, sizeof ss2); wipe(ss3, sizeof ss3);
+    result(r, "K10", "SHA3-256 (FIPS 202) and ML-KEM-1024 (FIPS 203)",
+           "published SHA3-256; ML-KEM-1024 shared key matches; tampered ciphertext rejected",
+           sha3_ok && kem_ok && rej_ok ? "published SHA3-256; ML-KEM-1024 shared key matches; tampered ciphertext rejected"
+                                       : !sha3_ok ? "SHA3-256 differs" : !kem_ok ? "ML-KEM-1024 round-trip failed"
+                                       : "tampered ciphertext gave same key",
+           sha3_ok && kem_ok && rej_ok, now_ms() - t);
 }
 
 /* A time as people read it: milliseconds under a second, else seconds to a tenth; "not measured" when it was not. */
@@ -388,7 +422,7 @@ static double saves(Run *r)
     snprintf(path, sizeof path, "%s/S.vault", r->dir);
     Vault v;
     double t = now_ms(), save_ms = -1;
-    bool ok = vault_create_with(&v, path, PW_TYPED, strlen(PW_TYPED), SAMPLE_KIB, error, sizeof error);
+    bool ok = vault_create_with(&v, path, PW_SAMPLE_TYPED, strlen(PW_SAMPLE_TYPED), SAMPLE_KIB, error, sizeof error);
     if (ok) {
         sample_login(&v, "First", "first-1");
         double s = now_ms();
@@ -402,7 +436,7 @@ static double saves(Run *r)
     vault_fresh_name(path, partial, sizeof partial);
     struct stat st;
     bool none_left = stat(partial, &st) != 0;
-    bool back = ok && vault_open(&v, path, PW_TYPED, strlen(PW_TYPED), error, sizeof error);
+    bool back = ok && vault_open(&v, path, PW_SAMPLE_TYPED, strlen(PW_SAMPLE_TYPED), error, sizeof error);
     bool both = back && named(&v, "First") && named(&v, "Second");
     if (back) vault_close(&v);
     int backups = backups_of(path);
@@ -421,7 +455,7 @@ static double saves(Run *r)
         if (c != EOF && !fseek(f, 140, SEEK_SET)) flipped = fputc(c ^ 0x55, f) != EOF;
     }
     if (f) fclose(f);
-    bool repaired = flipped && vault_open(&v, path, PW_TYPED, strlen(PW_TYPED), error, sizeof error);
+    bool repaired = flipped && vault_open(&v, path, PW_SAMPLE_TYPED, strlen(PW_SAMPLE_TYPED), error, sizeof error);
     bool told = repaired && strstr(v.note, "damaged");
     bool kept = repaired && named(&v, "First");
     if (repaired) vault_close(&v);
@@ -432,7 +466,7 @@ static double saves(Run *r)
     /* a save cut off: a partial new file beside a whole vault */
     t = now_ms();
     bool wrote = write_bytes(partial, "vaultv1\n\x00\x04", 10);
-    bool opened = wrote && vault_open(&v, path, PW_TYPED, strlen(PW_TYPED), error, sizeof error);
+    bool opened = wrote && vault_open(&v, path, PW_SAMPLE_TYPED, strlen(PW_SAMPLE_TYPED), error, sizeof error);
     bool whole = opened && named(&v, "First");
     bool saved = opened && vault_save(&v, error, sizeof error);
     if (opened) vault_close(&v);
@@ -442,7 +476,7 @@ static double saves(Run *r)
 
     /* a vault made from decomposed letters opens when they come composed (another keyboard) */
     t = now_ms();
-    bool composed = vault_open(&v, path, PW_TYPED_COMPOSED, strlen(PW_TYPED_COMPOSED), error, sizeof error);
+    bool composed = vault_open(&v, path, PW_SAMPLE_COMPOSED, strlen(PW_SAMPLE_COMPOSED), error, sizeof error);
     if (composed) vault_close(&v);
     result(r, "U1", "a password made with decomposed letters, typed composed on another keyboard", "opens",
            composed ? "opens" : error, composed, now_ms() - t);
@@ -455,7 +489,7 @@ static void many(Run *r)
     snprintf(path, sizeof path, "%s/M.vault", r->dir);
     Vault v;
     double t = now_ms();
-    bool created = vault_create_with(&v, path, PW_PLAIN, strlen(PW_PLAIN), SAMPLE_KIB, error, sizeof error), ok = created;
+    bool created = vault_create_with(&v, path, PW_SAMPLE, strlen(PW_SAMPLE), SAMPLE_KIB, error, sizeof error), ok = created;
     for (int i = 0; ok && i < 10000; i++) {
         char name[32], pass[32];
         snprintf(name, sizeof name, "Item %05d", i);
@@ -467,7 +501,7 @@ static void many(Run *r)
     saved = now_ms() - saved;
     if (created) vault_close(&v);
     double opened = now_ms();
-    bool back = ok && vault_open(&v, path, PW_PLAIN, strlen(PW_PLAIN), error, sizeof error);
+    bool back = ok && vault_open(&v, path, PW_SAMPLE, strlen(PW_SAMPLE), error, sizeof error);
     opened = now_ms() - opened;
     bool all = back && items_in(&v) == 10000;
     Json *last = back ? named(&v, "Item 09999") : NULL;
@@ -486,7 +520,7 @@ static void conflict(Run *r)
     snprintf(b_path, sizeof b_path, "%s/B.vault", r->dir);
     double t = now_ms();
     Vault a, b;
-    bool ok = vault_create_with(&a, a_path, PW_PLAIN, strlen(PW_PLAIN), SAMPLE_KIB, error, sizeof error);
+    bool ok = vault_create_with(&a, a_path, PW_SAMPLE, strlen(PW_SAMPLE), SAMPLE_KIB, error, sizeof error);
     if (ok) {
         sample_login(&a, "Shared", "start");
         ok = vault_save(&a, error, sizeof error);
@@ -504,8 +538,8 @@ static void conflict(Run *r)
     }
     ok = ok && bytes && write_bytes(b_path, bytes, size);
     free(bytes);
-    bool opened = ok && vault_open(&a, a_path, PW_PLAIN, strlen(PW_PLAIN), error, sizeof error);
-    bool opened_b = opened && vault_open(&b, b_path, PW_PLAIN, strlen(PW_PLAIN), error, sizeof error);
+    bool opened = ok && vault_open(&a, a_path, PW_SAMPLE, strlen(PW_SAMPLE), error, sizeof error);
+    bool opened_b = opened && vault_open(&b, b_path, PW_SAMPLE, strlen(PW_SAMPLE), error, sizeof error);
     size_t added = 0, updated = 0, conflicts = 0, again = 1;
     bool kept_both = false;
     if (opened_b) {
@@ -569,7 +603,7 @@ static void randomness(Run *r)
            now_ms() - t);
 }
 
-/* SPEC.md row 15 on this device's own files: 5 wrong master passwords start a wait (its file written beside the vault),
+/* Growing waits after wrong secrets on this device's own files: 5 wrong master passwords start a wait (its file written beside the vault),
    in which the right one is held back untried; the file deleted starts again; a right password ends a count. */
 static void waits(Run *r)
 {
@@ -579,22 +613,159 @@ static void waits(Run *r)
     Vault v;
     struct stat st;
     double t = now_ms();
-    bool ok = vault_create_with(&v, path, PW_PLAIN, strlen(PW_PLAIN), SAMPLE_KIB, error, sizeof error);
+    bool ok = vault_create_with(&v, path, PW_SAMPLE, strlen(PW_SAMPLE), SAMPLE_KIB, error, sizeof error);
     if (ok) vault_close(&v);
     int wrong = 0;
     for (int i = 0; ok && i < 5; i++) wrong += !session_open(&v, path, "not it", 6, NULL, error, sizeof error) && !strncmp(error, "Wrong master password", 21);
     const bool waits = wrong == 5 && strstr(error, ". Wrong 5 times. Next try at ") && !stat(file, &st);
-    const bool held = ok && !session_open(&v, path, PW_PLAIN, strlen(PW_PLAIN), NULL, error, sizeof error) && !strncmp(error, "Wrong 5 times. Next try at ", 27);
+    const bool held = ok && !session_open(&v, path, PW_SAMPLE, strlen(PW_SAMPLE), NULL, error, sizeof error) && !strncmp(error, "Wrong 5 times. Next try at ", 27);
     unlink(file);
     const bool counted = ok && !session_open(&v, path, "not it", 6, NULL, error, sizeof error) && !strcmp(error, "Wrong master password") && !stat(file, &st);
-    const bool opens = ok && session_open(&v, path, PW_PLAIN, strlen(PW_PLAIN), NULL, error, sizeof error);
+    const bool opens = ok && session_open(&v, path, PW_SAMPLE, strlen(PW_SAMPLE), NULL, error, sizeof error);
     if (opens) vault_close(&v);
     const bool ended = opens && stat(file, &st);
     const char *want = "after 5 wrong a wait, the right password held back; deleted, a fresh count; a right password ends it";
     snprintf(actual, sizeof actual, "%s", !ok ? error : wrong != 5 ? "a wrong password was not told" : !waits ? "no wait after 5 wrong" :
              !held ? "the right password was tried during the wait" : !counted ? "the file deleted, the count did not start again" :
              !opens ? error : !ended ? "a right password left the count" : want);
-    result(r, "W1", "growing waits after wrong master passwords (SPEC row 15)", want, actual, ok && waits && held && counted && ended, now_ms() - t);
+    result(r, "W1", "growing waits after wrong master passwords", want, actual, ok && waits && held && counted && ended, now_ms() - t);
+}
+
+/* The least a new master password must be, and the setup's made ones meeting it, on this device */
+static void minimum(Run *r)
+{
+    double t = now_ms();
+    char said[400], made[200], actual[300];
+    const char *nfd10 = "cafe\xcc\x81 cre\xcc\x80me";   /* 14 bytes, 10 characters */
+    bool rule = !vault_password_ok("Tr9-mk4!qZp", 11, false, said, sizeof said) && vault_password_ok("Tr9-mk4!qZpx", 12, false, said, sizeof said) &&
+                !vault_password_ok(nfd10, strlen(nfd10), false, said, sizeof said) && !vault_password_ok("abcdefghijklmn", 14, false, said, sizeof said);
+    int fail = 0;
+    for (int i = 0; i < 100; i++)
+        fail += !master_generate(i & 1, made, sizeof made, NULL, said, sizeof said) || !vault_password_ok(made, strlen(made), false, said, sizeof said);
+    wipe(made, sizeof made);
+    snprintf(actual, sizeof actual, "%s; %d of 100 made ones refused", rule ? "11 refused, 12 taken, 10 accented refused, a run refused" : "the rule is not kept", fail);
+    result(r, "P1", "a new master password: at least 12 characters, no run; the made ones meet it",
+           "11 refused, 12 taken, 10 accented refused, a run refused; 0 of 100 made ones refused", actual, rule && !fail, now_ms() - t);
+}
+
+/* Format 4 post-quantum recovery & 16 KiB length-hiding padding: a PQ recovery code survives a master password change
+   (re-encapsulating the newly rotated data key), and adding an item inside the 16 KiB bucket leaves file size unchanged. */
+static void pq_format4(Run *r)
+{
+    char path[1200], error[600], actual[700], code[VAULT_CODE_TEXT] = "";
+    snprintf(path, sizeof path, "%s/F1.vault", r->dir);
+    Vault v;
+    struct stat st1, st2;
+    double t = now_ms();
+    bool ok = vault_create_with(&v, path, PW_SAMPLE, strlen(PW_SAMPLE), SAMPLE_KIB, error, sizeof error);
+    bool fmt4 = ok && v.format == 4;
+    if (ok) {
+        Json *it = vault_new_item(&v, ITEM_LOGIN, "PQ sample");
+        if (it) item_set_password(&v, it, "p-sample-4");
+        ok = ok && it && vault_code_new(&v, NULL, SAMPLE_KIB, code, error, sizeof error) && vault_code_keep(&v, error, sizeof error);
+    }
+    bool sz1_ok = ok && !stat(path, &st1) && st1.st_size >= VAULT_PAD_STEP;
+    if (ok) {
+        Json *it2 = vault_new_item(&v, ITEM_NOTE, "Padding check");
+        ok = it2 && vault_save(&v, error, sizeof error);
+    }
+    bool pad_same = sz1_ok && ok && !stat(path, &st2) && st1.st_size == st2.st_size;
+    static const char PW_NEW[] = "golden two sample";
+    bool changed = ok && vault_change_password(&v, PW_NEW, sizeof PW_NEW - 1, SAMPLE_KIB, error, sizeof error);
+    if (fmt4) vault_close(&v);
+    bool rec_open = changed && vault_open_code(&v, path, code, error, sizeof error);
+    bool rec_holds = rec_open && v.format == 4 && v.by_code && named(&v, "PQ sample") && named(&v, "Padding check");
+    if (rec_open) vault_close(&v);
+    wipe(code, sizeof code);
+    const char *want = "format 4, 16 KiB padded size unchanged, PQ recovery code opens after password change";
+    snprintf(actual, sizeof actual, "%s",
+             !fmt4 ? "not format 4" : !pad_same ? "padded file size changed" : !changed ? error
+             : !rec_holds ? "PQ recovery code did not open vault after password change" : want);
+    result(r, "F1", "format 4 PQ recovery survival and 16 KiB padding", want, actual,
+           fmt4 && pad_same && changed && rec_holds, now_ms() - t);
+}
+
+/* Optional 256-bit keyfile binding (slot kind 4) and top-10k leaked password blocklist. */
+static void keyfile_and_blocklist(Run *r)
+{
+    char path[1200], kpath[1200], error[600], said[400], actual[700];
+    snprintf(path, sizeof path, "%s/F2.vault", r->dir);
+    snprintf(kpath, sizeof kpath, "%s/F2.key", r->dir);
+    Vault v;
+    double t = now_ms();
+    bool kf_made = vault_keyfile_make(kpath, error, sizeof error);
+    bool created = kf_made && vault_create_kf(&v, path, PW_SAMPLE, strlen(PW_SAMPLE), kpath, SAMPLE_KIB, error, sizeof error);
+    if (created) vault_close(&v);
+    bool no_kf_refused = created && !vault_open(&v, path, PW_SAMPLE, strlen(PW_SAMPLE), error, sizeof error);
+    if (created && !no_kf_refused) vault_close(&v);
+    bool kf_opens = created && vault_open_kf(&v, path, PW_SAMPLE, strlen(PW_SAMPLE), kpath, error, sizeof error);
+    bool kf_flag = kf_opens && vault_has_keyfile(&v);
+    if (kf_opens) vault_close(&v);
+    bool blocked = !vault_password_ok("unbelievable", 12, false, said, sizeof said);
+    const char *want = "password alone refused, password+keyfile opens, top-10k leaked password refused";
+    snprintf(actual, sizeof actual, "%s",
+             !kf_made ? "keyfile create failed" : !created ? error : !no_kf_refused ? "opened without keyfile"
+             : !kf_flag ? "did not open with keyfile" : !blocked ? "leaked password not refused" : want);
+    result(r, "F2", "keyfile binding and leaked-password blocklist", want, actual,
+           kf_made && created && no_kf_refused && kf_flag && blocked, now_ms() - t);
+}
+
+/* Offline password health audit: leaked top-10k, weak (short/run), exact reuse, trashed exclusion, and zero secret leak. */
+static void password_health_audit(Run *r)
+{
+    char path[1200], error[600], actual[700];
+    snprintf(path, sizeof path, "%s/F3.vault", r->dir);
+    Vault v;
+    double t = now_ms();
+    bool ok = vault_create_with(&v, path, PW_SAMPLE, strlen(PW_SAMPLE), SAMPLE_KIB, error, sizeof error);
+    bool passed = false;
+    if (ok) {
+        static const char *const PW_LEAK = "unbelievable";
+        static const char *const PW_SHORT = "x7#kP2";
+        static const char *const PW_RUN = "abcdefghijkl";
+        static const char *const PW_REUSE = "R9!mQ4#vL2$zX8";
+        static const char *const PW_GOOD = "K3%nT7@wB5^pJ9";
+        Json *i1 = vault_new_item(&v, ITEM_LOGIN, "LeakedSite");
+        Json *i2 = vault_new_item(&v, ITEM_LOGIN, "ShortSite");
+        Json *i3 = vault_new_item(&v, ITEM_LOGIN, "RunSite");
+        Json *i4 = vault_new_item(&v, ITEM_LOGIN, "ReuseA");
+        Json *i5 = vault_new_item(&v, ITEM_LOGIN, "ReuseB");
+        Json *i6 = vault_new_item(&v, ITEM_LOGIN, "StrongSite");
+        Json *i7 = vault_new_item(&v, ITEM_LOGIN, "TrashedReuse");
+        if (i1 && i2 && i3 && i4 && i5 && i6 && i7) {
+            item_set_password(&v, i1, PW_LEAK);
+            item_set_password(&v, i2, PW_SHORT);
+            item_set_password(&v, i3, PW_RUN);
+            item_set_password(&v, i4, PW_REUSE);
+            item_set_password(&v, i5, PW_REUSE);
+            item_set_password(&v, i6, PW_GOOD);
+            item_set_password(&v, i7, PW_GOOD);
+            vault_trash(&v, i7, true);
+        }
+        Arena a = {0};
+        VaultAuditSummary s = {0};
+        Json *out = NULL;
+        bool ran = vault_audit(&v, &a, &s, &out);
+        Buf text = {0};
+        if (ran && out) json_write(out, &text, 0);
+        bool counts_ok = ran && s.logins == 6 && s.healthy == 1 && s.leaked == 1 && s.weak == 2 && s.reused == 2 && s.reuse_groups == 1;
+        bool no_secret = text.data && !strstr(text.data, PW_LEAK) && !strstr(text.data, PW_SHORT) &&
+                         !strstr(text.data, PW_RUN) && !strstr(text.data, PW_REUSE) && !strstr(text.data, PW_GOOD);
+        passed = counts_ok && no_secret;
+        if (!ran) snprintf(actual, sizeof actual, "vault_audit failed");
+        else if (!counts_ok)
+            snprintf(actual, sizeof actual, "counts logins=%zu healthy=%zu leaked=%zu weak=%zu reused=%zu groups=%zu",
+                     s.logins, s.healthy, s.leaked, s.weak, s.reused, s.reuse_groups);
+        else if (!no_secret) snprintf(actual, sizeof actual, "plaintext password leaked into audit output");
+        else snprintf(actual, sizeof actual, "6 logins (1 healthy, 1 leaked, 2 weak, 2 reused, trashed ignored), zero secrets in output");
+        buf_free(&text);
+        arena_wipe(&a);
+        vault_close(&v);
+    } else {
+        snprintf(actual, sizeof actual, "%s", error);
+    }
+    const char *want = "6 logins (1 healthy, 1 leaked, 2 weak, 2 reused, trashed ignored), zero secrets in output";
+    result(r, "F3", "offline password health audit (leaked, weak, reused, zero secret leak)", want, actual, passed, now_ms() - t);
 }
 
 static void address_rule(Run *r)
@@ -684,6 +855,10 @@ bool selftest_run(const char *dir, const char *vault, uint32_t memory_kib, const
     waits(&r);
     randomness(&r);
     address_rule(&r);
+    minimum(&r);
+    pq_format4(&r);
+    keyfile_and_blocklist(&r);
+    password_health_audit(&r);
     for (const Json *e = extra && extra->type == J_ARRAY ? extra->child : NULL; e; e = e->next) {
         const char *id = json_string(e, "id"), *what = json_string(e, "what");
         if (!id || !what) continue;

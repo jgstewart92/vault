@@ -1,6 +1,6 @@
 package org.jste.vault;
 
-/** Generated from palette.json (GUI 4.0.0) by tools/palette.py. Do not edit: run python3 tools/palette.py. */
+/** Generated from palette.json (GUI 4.0.0) by tools/palette.c. Do not edit: run ./build/palette. */
 final class Palette {
     private Palette() {}
     static final String STANDARD = "GUI 4.0.0";

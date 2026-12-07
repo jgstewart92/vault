@@ -3,32 +3,38 @@
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-work=$(mktemp -d "$root/build/mutants.XXXXXX")
-mkdir -p "$work/run/test" && cp test/match_cases.tsv "$work/run/test/" && cp -r test/bitwarden "$work/run/test/"   # its own test folders: a check run beside it never shares them
+work=$(mktemp -d "${VAULT_MUTANT_TMP:-$root/build}/mutants.XXXXXX")
+mkdir -p "$work/run/test" && cp test/match_cases.tsv "$work/run/test/" && cp -r test/bitwarden test/acvp "$work/run/test/"   # its own test folders: a check run beside it never shares them
 trap 'rm -rf -- "$work"' EXIT
-FLAGS="-std=c23 -D_GNU_SOURCE -O1 -I$work -I. --embed-dir=$root"
+FLAGS="-std=c23 -D_GNU_SOURCE -O1 -pthread -I$work -I. --embed-dir=$root"
 . "$root/tools/env.sh"   # CTG and UI: the window's peers, as the Makefile finds them
 n=0; only=" $* "   # mutants.sh [NAME...]: those mutants only (default all)
 mutant() {   # NAME FILE SED_EXPRESSION TEST WANT
     name=$1 file=$2 expr=$3 test=$4 want=$5
     [ "$only" = "  " ] || [ "${only#* $name }" != "$only" ] || return 0
-    cp crypto.c crypto.h json.c json.h vault.c vault.h tools.c tools.h session.c session.h nfc.c nfc.h nfc_tables.h selftest.c selftest.h cli.c gui.c "$work/"
+    cp crypto.c crypto.h crypto_pq.c crypto_pq.h wordlist_eff.h common_passwords.h json.c json.h vault.c vault.h tools.c tools.h session.c session.h nfc.c nfc.h nfc_tables.h selftest.c selftest.h cli.c gui.c "$work/"
     mkdir -p "$work/$(dirname "$file")" && sed "$expr" "$file" > "$work/$file"
     if cmp -s "$file" "$work/$file"; then echo "mutant $name changed nothing" >&2; exit 1; fi
     case $test in
-        crypto) cc $FLAGS test/crypto_test.c "$work/crypto.c" -o "$work/t" ;;
-        vault) cc $FLAGS test/vault_test.c "$work/vault.c" "$work/json.c" "$work/tools.c" "$work/crypto.c" "$work/session.c" "$work/nfc.c" "$work/selftest.c" -lm -o "$work/t" ;;
+        crypto) cc $FLAGS test/crypto_test.c "$work/crypto.c" "$work/crypto_pq.c" -o "$work/t" ;;
+        vault) cc $FLAGS test/vault_test.c "$work/vault.c" "$work/json.c" "$work/tools.c" "$work/crypto.c" "$work/crypto_pq.c" "$work/session.c" "$work/nfc.c" "$work/selftest.c" -lm -o "$work/t" ;;
         poly) cc $FLAGS test/poly_edge.c "$work/crypto.c" -lcrypto -o "$work/t" ;;
         cli) mkdir -p "$work/bin"   # the terminal program, on cli.sh's pseudo-terminal (no sanitizers: the prompt rows' -asan copy is the same build)
-             cc $FLAGS "$work/cli.c" "$work/vault.c" "$work/json.c" "$work/tools.c" "$work/crypto.c" "$work/session.c" "$work/nfc.c" "$work/selftest.c" -lm -o "$work/bin/vault"
+             cc $FLAGS "$work/cli.c" "$work/vault.c" "$work/json.c" "$work/tools.c" "$work/crypto.c" "$work/crypto_pq.c" "$work/session.c" "$work/nfc.c" "$work/selftest.c" -lm -o "$work/bin/vault"
              cp "$work/bin/vault" "$work/bin/vault-asan"
              printf '#!/bin/sh\nVAULT_BUILD=%s/bin VAULT_CLI_DIR=%s/run/cli exec sh %s/test/cli.sh\n' "$work" "$work" "$root" > "$work/t"; chmod +x "$work/t" ;;
         gui) mkdir -p "$work/test" "$work/run/build" && cp test/gui_test.c "$work/test/"   # its "../gui.c" is the planted copy
              cc $FLAGS -I"$CTG" -I"$UI" $(pkg-config --cflags sdl3 freetype2 fontconfig) "$work/test/gui_test.c" "$work/vault.c" "$work/json.c" "$work/tools.c" \
-                 "$work/crypto.c" "$work/session.c" "$work/nfc.c" "$work/selftest.c" "$CTG/view.c" $(pkg-config --libs sdl3 freetype2 fontconfig) -lm -o "$work/t"
+                 "$work/crypto.c" "$work/crypto_pq.c" "$work/session.c" "$work/nfc.c" "$work/selftest.c" "$CTG/view.c" $(pkg-config --libs sdl3 freetype2 fontconfig) -lm -o "$work/t"
              printf '#!/bin/sh\ncd %s/run && exec %s/t.bin\n' "$work" "$work" > "$work/t.sh"; mv "$work/t" "$work/t.bin"; mv "$work/t.sh" "$work/t"; chmod +x "$work/t" ;;
+        docs) rm -rf "$work/docroot"; mkdir -p "$work/docroot/release-key" "$work/docroot/android/src/org/jste/vault"
+             cp README.md README.txt THREATS.md wasm.c "$work/docroot/"
+             cp release-key/public.txt "$work/docroot/release-key/"
+             cp android/src/org/jste/vault/Form.java "$work/docroot/android/src/org/jste/vault/"
+             cp "$work/$file" "$work/docroot/$file"
+             printf '#!/bin/sh\nexec sh %s/test/docs_check.sh %s/docroot\n' "$root" "$work" > "$work/t"; chmod +x "$work/t" ;;
         form) printf '#!/bin/sh\nexec sh %s/android/test/form_check.sh %s/%s\n' "$root" "$work" "$file" > "$work/t"; chmod +x "$work/t" ;;   # Form.java on the computer
-        window|keyboard) cp "$work/$file" "$work/planted"   # the phone sources afresh (an earlier mutant may have left its copy), the planted file in them
+        window|keyboard|setup) cp "$work/$file" "$work/planted"   # the phone sources afresh (an earlier mutant may have left its copy), the planted file in them
              rm -rf "$work/android" "$work/ios"; mkdir -p "$work/android" "$work/ios"
              cp -r android/src android/AndroidManifest.xml "$work/android/"; cp -r ios/App ios/Shared ios/AutoFill "$work/ios/"; mv "$work/planted" "$work/$file"
              printf '#!/bin/sh\nexec sh %s/android/test/%s_check.sh %s\n' "$root" "$test" "$work" > "$work/t"; chmod +x "$work/t" ;;
@@ -58,9 +64,9 @@ mutant no-reprompt tools.c 's/{ return json_int(item, "reprompt", 0) == 1; }/{ (
 mutant totp-offset tools.c 's/    int offset = mac\[mac_size - 1\] \& 0x0f;/    int offset = mac[19] \& 0x0f;/' vault "totp rfc6238"
 mutant csv-quote tools.c 's/{ if (p + 1 < end \&\& p\[1\] == .\".) { buf_add/{ if (false) { buf_add/' vault "bitwarden csv fields kept"
 mutant surrogate json.c 's/code = 0x10000 + ((code - 0xd800) << 10) + ((uint32_t)low - 0xdc00);/code = 0xfffd;/' vault "surrogate pair"
-mutant nfc-off vault.c 's/    if (!nfc(password, size, c, \&n) || !add_form(f, c, n)) { wipe(c, f->room); free(c); }/    wipe(c, f->room); free(c); (void)nfc;/' vault "FAIL G2"
-mutant no-typed-try vault.c 's/    if (!add_form(f, t, size)) { wipe(t, f->room); free(t); }/    wipe(t, f->room); free(t);/' vault "typed: a vault keyed from the bytes as typed"
-mutant no-nfd-try vault.c 's/    if (!nfd(password, size, d, \&n) || !add_form(f, d, n)) { wipe(d, f->room); free(d); }/    wipe(d, f->room); free(d); (void)nfd;/' vault "FAIL G4"
+mutant nfc-off vault.c 's/    if (!nfc(password, size, c, \&n) || !add_form(f, c, n)) secret_free(c, f->room);/    secret_free(c, f->room); (void)nfc;/' vault "FAIL G2"
+mutant no-typed-try vault.c 's/    if (!add_form(f, t, size)) secret_free(t, f->room);/    secret_free(t, f->room);/' vault "typed: a vault keyed from the bytes as typed"
+mutant no-nfd-try vault.c 's/    if (!nfd(password, size, d, \&n) || !add_form(f, d, n)) secret_free(d, f->room);/    secret_free(d, f->room); (void)nfd;/' vault "FAIL G4"
 mutant merge-drops vault.c 's/            if (!by_id(vault_items(v), copy_id) \&\& !purged_on(v->doc, copy_id)) json_add(vault_items(v), NULL, copy, a);/            (void)copy_id;/' vault "FAIL C1"
 mutant version-date-only vault.c 's/    for (int i = 0; i < 16 \&\& w > 0 \&\& w + 2 < 80; i++) w += snprintf(out + w, 80 - (size_t)w, "%02x", h\[i\]);/    (void)h;/' vault "versions: an edit stamped"
 mutant same-ms-stamp vault.c 's/    if (before \&\& time_order(now, before) <= 0 \&\& !one_ms_after(before, now)) vault_now(now);/    (void)one_ms_after;/' vault "versions: a second edit at once"
@@ -89,37 +95,36 @@ mutant copy-over-another vault.c 's/        else if (memcmp(q.salt, p.salt, 16) 
 mutant copy-unrecorded vault.c 's/    const bool recorded = record_copy(path, p.generation, same_disk ? "same disk" : "copy", target, sum, 0);/    const bool recorded = true;/' vault "copies: recorded with its save"
 mutant copy-never-due vault.c 's/    return behind > 0 \&\& now - at > 7 \* 86400;   \/\* a week/    return false;   \/* a week/' vault "copies: due after a week"
 mutant check-copy-blind vault.c 's/                else if (r == MINE_HOLDS) changed_here++;/                else if (r == MINE_HOLDS) same++;/' vault "copies: check:"
-mutant passwd-drops-code vault.c 's/    if (ok \&\& v->format == 2 \&\& old.kind == 2) {/    if (false) {/' vault "code: a new master password, the code kept"
-mutant typo-unsaid vault.c 's/    const bool read = code_read(code, text, raw);   \/\* its own check first/    const bool read = true; (void)code_read;   \/* its own check first/' vault "said to be a typo"
-mutant code-check-off vault.c 's/    return check\[0\] == bytes\[18\] \&\& check\[1\] == bytes\[19\];/    return check[0] == check[0];/' vault "said to be a typo"
-mutant slots-not-adopted vault.c 's/    } else if (other \&\& p->format == 2 \&\& !v->slots_changed) adopt(v, p, their_data);/    } else if (false) adopt(v, p, their_data);/' vault "elsewhere: the first copy saves over it, as format 2"
-mutant stays-format-one vault.c 's/^    v->format = 2;$/    (void)0;/' vault "code: the file is format 2"
-mutant no-master-slot vault.c 's/^    ok = ok \&\& put_slot(v, v->keys, v->keys->data);$/    ok = ok;/' vault "code: the master password opens it"
+mutant passwd-drops-code vault.c 's/        if (ok \&\& keep_pq) ok = put_slot4_pq(v, \&kept_pq, v->keys->data);/        (void)keep_pq;/' vault "pq: printed PQ recovery code survives passwd"
+mutant typo-unsaid vault.c 's/    const int kind_len = code_read_any(code, text, raw);   \/\* its own check first/    const int kind_len = 56; (void)code_read_any;   \/* its own check first/' vault "said to be a typo"
+mutant code-check-off vault.c 's/        return check\[0\] == bytes\[32\] \&\& check\[1\] == bytes\[33\] \&\& check\[2\] == bytes\[34\] ? 56 : 0;/        return check[0] == check[0] ? 56 : 0;/' vault "said to be a typo"
+mutant slots-not-adopted vault.c 's/    } else if (other \&\& (p->format == 2 || p->format == 4) \&\& !v->slots_changed) adopt(v, p, their_data);/    } else if (false) adopt(v, p, their_data);/' vault "elsewhere: the code still opens it"
+mutant stays-format-one vault.c '/encapsulated to the new PQ code/,/vault_save/ s/^    v->format = 4;$/    v->format = 1;/' vault "code: the file is format 4"
+mutant no-master-slot vault.c 's/^    ok = ok \&\& put_slot4_pass(v, v->keys, v->keys->data) \&\& put_slot4_pq(v, \&pq, v->keys->data);$/    ok = ok \&\& put_slot4_pq(v, \&pq, v->keys->data);/' vault "code: the master password opens it"
 mutant passwd-unproved session.c 's/        if (!v.by_code \&\& (!m || m->type != J_STRING/        if (false \&\& (!m || m->type != J_STRING/' vault "a new one needs the old"
-mutant code-unasked session.c 's/        if (unlocked) json_add(reply, "hasCode"/        if (false) json_add(reply, "hasCode"/' vault "status says a code is set"
-mutant code-said-unsaved vault.c '/the old code with a file made before opens nothing saved after/,/ok = ok \&\& vault_save/ s/    ok = ok \&\& vault_save(v, error, error_size);/    (void)vault_save(v, error, error_size);/' vault "the code made last that finished opens it"
+mutant code-unasked session.c 's/            json_add(reply, "hasCode", truth(\&a, vault_has_code(\&v)), \&a);/            (void)0;/' vault "status says a code is set"
+mutant code-said-unsaved vault.c '/encapsulated to the new PQ code/,/ok = ok \&\& vault_save/ s/    ok = ok \&\& vault_save(v, error, error_size);/    (void)vault_save(v, error, error_size);/' vault "the code made last that finished opens it"
 mutant length-wraps vault.c 's/(size < HEADER2 + (size_t)SLOT \* s + 16 + TRAILER || /(false || /' vault "crafted: sealed shorter than a tag"
 mutant code-same-key vault.c 's/^    bool ok = random_bytes(v->keys->data, 32);$/    bool ok = true;/' vault "a new code gives the vault a new data key"
 mutant passwd-same-key vault.c 's/^        ok = random_bytes(v->keys->data, 32);$/        ok = true;/' vault "a new master password gives the vault a new data key"
-mutant code-kept-unwrapped vault.c 's/    } else if (ok \&\& v->format == 2) {$/    } else if (false) {/' vault "drops the code, said"
-mutant code-by-code vault.c 's/    if (v->keys->kind == 2) {   \/\* the master password.s key is needed/    if (false) {   \/* the master password key is needed/' vault "a new code waits for a new master password"
-mutant drop-unsaid vault.c 's/    const bool dropped = (ok || held) \&\& had_code \&\& !vault_has_code(v);/    const bool dropped = false;/' vault "drops the code, said"
+mutant code-by-code vault.c 's/    if (v->by_code || v->keys->kind == 2 || v->keys->kind == 3) {   \/\* the master password.s key is needed/    if (false) {   \/* the master password key is needed/' vault "a new code waits for a new master password"
+mutant drop-unsaid vault.c 's/    const bool dropped = (ok || held) \&\& had_code \&\& !vault_has_code(v);/    const bool dropped = false;/' vault "legacy v2: passwd drops legacy code"
 mutant format-after-length vault.c 's/    if (other_format(data, size))   \/\* at any length/    if (false)   \/* at any length/' vault "short other: a 100-byte vaultv3 file is another format"
 mutant empty-made vault.c 's/    if (!password_size) { say(error, error_size, "Choose a master password: an empty one would open the vault on Enter alone%s%s", NULL, NULL); return false; }/    (void)0;/' vault "empty: not made"
 mutant empty-set vault.c 's/    if (!password_size) { say(error, error_size, "Choose a master password: an empty one would open the vault on Enter alone\. Nothing was changed%s%s", NULL, NULL); return false; }/    (void)0;/' vault "empty: not set"
-mutant cause-unsaid vault.c 's/        say(error, error_size, v->keys->kind == 2 ? /        say(error, error_size, false ? /' vault "new code elsewhere: refused, said so"
+mutant cause-unsaid vault.c 's/        say(error, error_size, (v->keys->kind == 2 || v->keys->kind == 3) ? /        say(error, error_size, false ? /' vault "new code elsewhere: refused, said so"
 mutant kept-unshown vault.c 's/^        v->code_waiting = true;$/        v->code_waiting = true; vault_code_keep(v, NULL, 0);/' vault "shown and not kept: nothing written"
-mutant keep-unwaited vault.c 's/    if (!v->code_waiting || !v->code_keys) {/    if (!v->code_keys) {/' vault "kept once; nothing waits after"
+mutant keep-unwaited vault.c 's/    if (!v->code_waiting || !v->code_pending) {/    if (!v->code_pending) {/' vault "kept once; nothing waits after"
 mutant code-range-unchecked vault.c 's/    if (!settings_ok(memory, VAULT_PASSES, VAULT_LANES)) {   \/\* a slot no reader opens/    if (false) {   \/* a slot no reader opens/' vault "a code with 16 KiB is refused"
 mutant key-range-unchecked vault.c 's/    if (!settings_ok(memory_kib, VAULT_PASSES, VAULT_LANES)) {   \/\* a key no reader opens/    if (false) {   \/* a key no reader opens/' vault "a new master password with 16 KiB is refused"
 mutant wipe-on-fork-off json.c 's/    madvise(p, size, MADV_WIPEONFORK);   \/\* a forked child gets zeros here/    (void)0;   \/* a forked child gets zeros here/' vault "a forked child reads zeros"
-# ML-KEM-1024 and the Keccak under it
-mutant ntt-twiddle crypto.c 's/^    1, 1729, 2580, 3289,/    1, 1729, 2581, 3289,/' crypto "ML-KEM-1024 keyGen"
-mutant no-modulus-check crypto.c 's/            if ((p\[0\] | (p\[1\] \& 15) << 8) >= Q || (p\[1\] >> 4 | p\[2\] << 4) >= Q) return false;/            (void)p;/' crypto "modulus check"
-mutant no-implicit-rejection crypto.c 's/    volatile uint8_t keep_v = (uint8_t)(0u - (uint32_t)equal_secret(again, c, MLKEM1024_CT));/    volatile uint8_t keep_v = 0xff;/' crypto "implicit rejection"
-mutant compress-floor crypto.c 's/divq(((uint32_t)f->c\[j\] << d) + Q \/ 2, \&r)/divq((uint32_t)f->c[j] << d, \&r)/' crypto "ML-KEM-1024 encapsulation"
-mutant no-hash-check crypto.c 's/    return equal_secret(h, dk + K4 \* POLY_BYTES + MLKEM1024_EK, 32);/    return h[0] == h[0];/' crypto "hash check"
-mutant sha3-domain crypto.c 's/keccak_once(136, 0x06, data, size, out, 32)/keccak_once(136, 0x01, data, size, out, 32)/' crypto "sha3-256.txt"
+# ML-KEM-1024 and the Keccak under it (decoupled into crypto_pq.c)
+mutant ntt-twiddle crypto_pq.c 's/^    1, 1729, 2580, 3289,/    1, 1729, 2581, 3289,/' crypto "ML-KEM-1024 keyGen"
+mutant no-modulus-check crypto_pq.c 's/            if ((p\[0\] | (p\[1\] \& 15) << 8) >= Q || (p\[1\] >> 4 | p\[2\] << 4) >= Q) return false;/            (void)p;/' crypto "modulus check"
+mutant no-implicit-rejection crypto_pq.c 's/    volatile uint8_t keep_v = (uint8_t)(0u - (uint32_t)equal_secret(again, c, MLKEM1024_CT));/    volatile uint8_t keep_v = 0xff;/' crypto "implicit rejection"
+mutant compress-floor crypto_pq.c 's/divq(((uint32_t)f->c\[j\] << d) + Q \/ 2, \&r)/divq((uint32_t)f->c[j] << d, \&r)/' crypto "ML-KEM-1024 encapsulation"
+mutant no-hash-check crypto_pq.c 's/    return equal_secret(h, dk + K4 \* POLY_BYTES + MLKEM1024_EK, 32);/    return h[0] == h[0];/' crypto "hash check"
+mutant sha3-domain crypto_pq.c 's/keccak_once(136, 0x06, data, size, out, 32)/keccak_once(136, 0x01, data, size, out, 32)/' crypto "sha3-256.txt"
 
 # the file's generations, backups, links and lineage; import, export and the request layer: each guard taken out
 mutant slots-stuck vault.c 's/    v->slots_changed = false;   \/\* its ways in are on disk now/    (void)0;   \/* its ways in are on disk now/' vault "slots: the first saves an edit"
@@ -130,19 +135,19 @@ mutant same-generation vault.c 's/(p.generation != v->generation || memcmp(p.sea
 mutant copy-over vault.c 's/        else if (!known_save(path, there + there_size - TRAILER, p.generation))/        else if (false)/' vault "copy over: a copy edited elsewhere is not written over"
 mutant deep-saved vault.c 's/    const char \*unread = reads_back(\&plain);/    const char *unread = NULL;/' vault "deep: not saved"
 mutant damage-drops-backups vault.c 's/        if (!bring_in_backup(v, \&generation, error, error_size)) goto done;/        (void)bring_in_backup;/' vault "damaged save: both sides"
-mutant passwd-unadopted vault.c 's/            if (p.format == 2) adopt(v, \&p, their_data);/            (void)0;/' vault "passwd: the code made there since"
+mutant passwd-unadopted vault.c 's/            if (p.format == 2 || p.format == 4) adopt(v, \&p, their_data);/            (void)0;/' vault "passwd: the PQ code made there since is adopted and kept"
 mutant lineage-short vault.c 's/        if (++n > LINEAGE)/        if (++n == LINEAGE)/' vault "lineage: 64 kept"
 mutant link-replaced vault.c 's/    if (!lstat(given, \&st) \&\& S_ISLNK(st.st_mode) \&\& realpath(given, real))/    if (false)/' vault "link: still a link"
 mutant purge-dateless vault.c 's/            if (!date || !instant(date, \&when, frac) || when > now + 86400) continue;/            (void)when; (void)frac; (void)now;/' vault "a purge with no time"
 mutant import-purges tools.c 's/        if (own) json_remove(doc, own);/        (void)own;/' vault "an import's purges are not taken"
 mutant regex-unbounded tools.c 's/    if (++r->calls > 4L \* RX_MAX) { r->bad = true; return; }/    (void)r->calls;/' vault "regex: empty counted repeats"
 mutant export-through tools.c 's/    unlink(fresh);   \/\* made new, never through/    (void)0;   \/* made new, never through/' vault "export:"
-mutant nul-put session.c 's/            if (has_nul(json_get(copy, "password"))) { \*problem = NUL_SECRET; return NULL; }/            (void)0;/' vault "a put with U+0000 refused"
+mutant nul-put session.c 's/    if (has_nul(json_get(json_get(in, "login"), "password"))) { \*problem = NUL_SECRET; return NULL; }/    (void)0;/' vault "a put with U+0000 refused"
 mutant lineage-from-request session.c 's/"folderId", "vaultRevisions", "vaultVersion", "vaultConflictOf", NULL};/"folderId", NULL};/' vault "the lineage is the vault's own"
 mutant key-by-code session.c 's/    else if (!strcmp(cmd, "key") \&\& v.by_code) problem/    else if (false) problem/' vault "no key kept while opened by the code"
 mutant selftest-dir session.c 's/        if (selftest_run(full ? json_string(msg, "dir") : NULL, path,/        if (selftest_run(json_string(msg, "dir"), path,/' vault "left the folder it named alone"
 mutant merge-writes session.c 's/        } else if (!vault_open_readonly(\&other, from, password/        } else if (!vault_open(\&other, from, password/' vault "the other vault is as it was"
-mutant flush-drop-unsaid vault.c 's/    const bool dropped = (ok || held) \&\& had_code/    const bool dropped = ok \&\& had_code/' vault "passwd flush: in force, and the other's code said dropped"
+mutant flush-drop-unsaid vault.c 's/    const bool dropped = (ok || held) \&\& had_code/    const bool dropped = ok \&\& had_code/' vault "passwd flush: in force, and the legacy code said dropped"
 # merges, leftover and stale files, the recovery code, export and CSV: each guard taken out
 mutant merge-recorded-early vault.c 's/        v->merged_save = p.generation;/        v->merged_save = p.generation; record_copy(v->path, p.generation, "merged", copy, sum, v->generation + 1);/' vault "merge record: the copy's edit is not written over"
 mutant orphan-kept vault.c 's/        } else if (v->slots_changed) unlink(backup);/        } else if (v->slots_changed) (void)backup;/' vault "failed code: the code in force opens"
@@ -152,7 +157,7 @@ mutant key-by-code-vault vault.c 's/    if (!v->keys || v->by_code) return;/    
 mutant code-said-password vault.c 's/    if (wrong) say(error, error_size, code ? "Wrong recovery code/    if (wrong) say(error, error_size, false ? "Wrong recovery code/' vault "wrong code: a wrong code"
 mutant export-over tools.c 's/    if (!strcmp(at, vp) || !strncmp(at, own, strlen(own)) ||/    if (false \&\& (!strcmp(at, vp) || !strncmp(at, own, strlen(own))) \&\&/' vault "export guard: not over the vault"
 mutant csv-cut tools.c 's/    if (r \&\& wide) {/    if (false) {/' vault "wide csv: 65 fields refused"
-mutant words-left tools.c 's/if (n + 2 >= size || !pick(k % 2 ? vowels : consonants, \&out\[n\])) { wipe(out, size); return false; }/if (n + 2 >= size || !pick(k % 2 ? vowels : consonants, \&out[n])) return false;/' vault "short passphrase: the words written are wiped"
+mutant words-left tools.c 's/if (n + need > size) { wipe(out, size); return false; }/if (n + need > size) return false;/' vault "short passphrase: the words written are wiped"
 # the copy offered at setup, the printable page, the master password before a code or an export
 mutant code-no-master session.c '/strcmp(cmd, "makecode")) {/,/strcmp(cmd, "keepcode")) {/s/        if (!v.by_code \&\& (!m || m->type != J_STRING || !vault_verify(\&v, m->text, m->length))) problem = "wrong master password";/        if (false) problem = "";/' vault "no code without the master password again"
 mutant export-no-master session.c 's/        if (!m || m->type != J_STRING || !vault_verify(\&v, m->text, m->length)) problem = "wrong master password";/        if (false) problem = "";/' vault "no export without the master password again"
@@ -173,7 +178,7 @@ mutant android8-https android/src/org/jste/vault/Form.java 's/webScheme.isEmpty(
 mutant autofill-open android/src/org/jste/vault/Native.java '/^        if (Build.VERSION.SDK_INT >= 26)   \/\/ the window and all in it/{N;d;}' window "open to other autofill services: Native.secure"
 mutant quiet-not-secure android/src/org/jste/vault/Native.java '/static void quiet(Context c, Dialog d)/,/^    }$/s/^        secure(c, w);$/        w.setWindowAnimations(0);/' window "Native.quiet does not call it"
 mutant fill-unsecured android/src/org/jste/vault/FillActivity.java '/^        Native.secure(this);$/d' window "FillActivity: onCreate does not call Native.secure"
-# SPEC row 11, the attack test: screenshots and overlays, the search for a login filling a look-alike app
+# Android window security: screenshots and overlays, the search for a login filling a look-alike app
 mutant screenshots-open android/src/org/jste/vault/Native.java '/^        else w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);$/d' window "vault's windows can be captured"
 mutant overlay-taps android/src/org/jste/vault/Native.java '/^        w.getDecorView().setFilterTouchesWhenObscured(true);/d' window "tapjacking"
 mutant pick-no-confirm android/src/org/jste/vault/FillActivity.java 's/^\(            *ui.post(() -> { \)if (saved) take(chosen); else notSavedFor(chosen, asker, () -> take(chosen)); });$/\1take(chosen); });/' window "without asking first (notSavedFor)"
@@ -218,12 +223,56 @@ mutant hkdf-counter crypto.c 's/    for (uint8_t i = 1; out_size; i++) {   \/\* 
 mutant hkdf-chain crypto.c 's/        have = 32;/        have = 0;/' crypto "hkdf-expand rfc5869 a.1"
 mutant cli-no-file-password cli.c 's/        for (int tries = 0; ask \&\& tries < 3; tries++) {/        for (int tries = 0; ask \&\& tries < 0; tries++) {/' cli "a protected export (PBKDF2)"
 mutant gui-file-password-as-master gui.c 's/    if (pending_action == ASK_FILE) {/    if (false) {/' gui "import: a wrong file password asks again"
-# SPEC.md row 15: growing waits after wrong secrets (session.c's rule, the terminal's and the window's use of it)
+# Growing waits after wrong secrets (session.c's rule, the terminal's and the window's use of it)
 mutant wait-none session.c 's/^    if (wrong < FREE_TRIES) return 0;$/    if (wrong >= 0) return 0;/' vault "wait: the 5th wrong (a recovery code) starts 30 s"
-mutant wait-no-reset session.c 's/^    if (ok) { if (t.wrong) tries_write(file, \&(Tries){0}); return true; }$/    if (ok) return true;/' vault "wait: a right password ends the count"
+mutant wait-no-reset session.c 's/^        if (t.wrong) tries_write(file, \&(Tries){0});$/        (void)t;/' vault "wait: a right password ends the count"
 mutant wait-no-cap session.c 's/^    return w < LONGEST_WAIT ? w : LONGEST_WAIT;$/    return w;/' vault "wait: 60 s to 1920 s doubling, then 1 hour"
 mutant wait-not-saved session.c 's/^    tries_write(file, \&t);$/    (void)0;/' vault "wait: the 5th wrong (a recovery code) starts 30 s"
 mutant wait-zone-ignored session.c 's/^        zone_given = z \&\& z->type == J_NUMBER/        zone_given = false \&\& z->type == J_NUMBER/' vault "wait: the session says it in the zone sent"
 mutant cli-wait-asks cli.c 's/^        if (session_waiting(vault_path, error, sizeof error)) { fprintf(stderr, "vault: %s\\n", error); return false; }   \/\* asked after it \*\/$/        (void)0;/' cli "wait: a new run waits too, before asking"
-mutant gui-wait-bypass gui.c 's/} else if (!session_open(\&v, vault_path, sec->password.text, sec->password.len, NULL, error, sizeof error)) {/} else if (!vault_open(\&v, vault_path, sec->password.text, sec->password.len, error, sizeof error)) {/' gui "wait: the 5th wrong starts 30 s"
+mutant gui-wait-bypass gui.c 's/} else if (!session_open_kf(\&v, vault_path, sec->password.text, sec->password.len, kf, NULL, error, sizeof error)) {/} else if (!vault_open_kf(\&v, vault_path, sec->password.text, sec->password.len, kf, error, sizeof error)) {/' gui "wait: the 5th wrong starts 30 s"
+# row 16: the minimum for a new master password, in characters, on every change; the suggestion after an old short one
+mutant min-none vault.c '/the least one new (row 16)/d' vault "minimum: create refuses 11"
+mutant min-bytes vault.c 's/^    if (nfc(password, password_size, form, \&n))$/    if (false)/' vault "minimum: 14 bytes decomposed are 10 characters"
+mutant min-not-on-change vault.c 's/^    if (!vault_password_ok(password, password_size, false, error, error_size)) return false;/    if (!v->doc \&\& !vault_password_ok(password, password_size, false, error, error_size)) return false;/' vault "minimum: a change to 11 refused"
+mutant min-no-suggestion session.c 's/if (!code \&\& !vault_password_ok(password, password_size, true, said, sizeof said))/if (false)/' vault "minimum: its unlock says a longer one is due"
+# row 17: the made master password (the core's), and the screens that show it
+mutant made-fewer-words tools.h 's/MASTER_WORDS = 8,/MASTER_WORDS = 3,/' vault "suggest: "
+mutant made-not-random tools.c 's/^    \*out = set\[i\];$/    *out = set[0];/' vault "suggest: "
+mutant cli-made-stdout cli.c 's/^            tell_tty(shown);$/            fputs(shown, stdout);/' cli "init: Enter alone shows"
+mutant gui-made-clipboard gui.c 's/^    field_set(\&sec->again, sec->made);$/&\n    SDL_SetClipboardText(sec->made);/' gui "make one: the clipboard untouched"
+mutant gui-made-use-makes gui.c 's/if (creating \&\& ctrl \&\& k == SDLK_U) { use_made(); return; }/if (creating \&\& ctrl \&\& k == SDLK_U) { use_made(); try_unlock(); return; }/' gui "make one: Use puts it in both fields and makes no vault"
+mutant gui-made-no-timer gui.c '/row 17: wiped after 5 min/d' gui "make one: after its time"
+mutant gui-made-kept gui.c 's/^    wipe(sec->made, sizeof sec->made);$/    if (!gone) wipe(sec->made, sizeof sec->made);/' gui "make one: after its time"
+mutant gui-made-fields-kept gui.c '/if (strstr(sec->password.text, sec->made)) field_clear(\&sec->password);/d' gui "make one: after its time"
+mutant android-made-clipboard android/src/org/jste/vault/VaultActivity.java 's/^        use.setOnClickListener(v -> one.use(box(a), box(b)));/&\n        Clip.copy(this, "p", one.shown(), true);/' setup "setup FAIL the setup screen uses the clipboard"
+mutant android-made-use-makes android/src/org/jste/vault/VaultActivity.java 's/use.setOnClickListener(v -> one.use(box(a), box(b)));/use.setOnClickListener(v -> { one.use(box(a), box(b)); Native.call("create", "password", a.getText().toString()); });/' setup "setup FAIL Use this password does more"
+mutant android-made-no-timer android/src/org/jste/vault/MakeOne.java 's/if (!has() || now - at < seconds \* 1000) return false;/if (true) return false;/' setup "FAIL at 5 minutes it goes"
+mutant android-made-kept android/src/org/jste/vault/MakeOne.java 's/^        made = new char\[0\];/        if (!gone) made = new char[0];/' setup "FAIL gone: wiped"
+mutant android-made-fields-kept android/src/org/jste/vault/MakeOne.java '/x.get().toString().contains(m)) x.set("");/d' setup "FAIL gone: the fields that held it are empty"
+mutant android-sd-card-here android/src/org/jste/vault/Places.java 's/return documentId != null \&\& documentId.startsWith("primary:");/return documentId != null;/' setup "FAIL an SD card or USB stick is elsewhere"
+mutant android-unknown-elsewhere android/src/org/jste/vault/Places.java '/            default:/{n;s/return true;/return false;/;}' setup "FAIL a provider vault cannot place counts as this phone"
+# Format 4 & PQ hardening: negative controls for 16 KiB padding, common-password blocklist, keyfile, EFF wordlist, secret memory, docs/WASM drift
+mutant pad16k-disabled vault.c 's/^        while (!plain.failed \&\& plain.size < padded) {/        while (false \&\& plain.size < padded) {/' vault "pad16k: empty vault padded to 16 KiB"
+mutant common-pw-off vault.c 's/^    bool common = count >= VAULT_PASSWORD_LEAST && 2 \* marked <= count && is_common_password(c, count);/    bool common = false; (void)is_common_password;/' vault "minimum: common leaked password"
+mutant keyfile-ignored vault.c 's/^    const void \*sec = k->has_keyfile ? k->keyfile : NULL;/    const void *sec = NULL;/' vault "keyfile: wrong keyfile refused"
+mutant eff-not-random tools.c 's/^            const char \*word = eff_word_at(idx);/            const char *word = eff_word_at(0); (void)idx;/' vault "suggest: "
+mutant secret-mem-no-dd json.c 's/    madvise(p, size, MADV_DONTDUMP);/    (void)0;/' vault "secret_mem: kernel /proc/self/smaps confirms MADV_DONTDUMP"
+mutant docs-stale-fp README.md 's|release-key/public\.txt|release-key/public.txt (SHA256:9x1KN9h1hc9a+wobgHkKT5efqckzTuMGUfrJ0kNd1A0)|' docs "mismatched SSH fingerprint"
+mutant docs-browser-pin README.md 's|On Android, four browsers|On Android no browser'\''s certificate is pinned; four browsers|' docs "claim no browser certificate is pinned"
+mutant docs-wasm-leak wasm.c 's|^EXPORT("vault_tick")|EXPORT("mlkem1024_encaps") int mlkem_leak(void) { return 0; }\nEXPORT("vault_tick")|' docs "non-vault symbol"
+mutant selftest-pq-skip selftest.c 's/^    pq_format4(&r);$/    (void)pq_format4;/' vault "self-test: "
+mutant selftest-kf-skip selftest.c 's/^    keyfile_and_blocklist(&r);$/    (void)keyfile_and_blocklist;/' vault "self-test: "
+# Audit & UX hardening: offline password health audit, multi-field search, GUI lock clipboard clear & lock-screen keyfile
+mutant audit-leaked-off vault.c 's/^    if (is_common_password(c, count)) flags |= VAULT_HEALTH_LEAKED;$/    (void)0;/' vault "audit: top-10k leaked password flagged"
+mutant audit-weak-off vault.c 's/^    if (count < VAULT_PASSWORD_LEAST) flags |= VAULT_HEALTH_SHORT;$/    (void)0;/' vault "audit: <12 chars flagged short"
+mutant audit-run-off vault.c 's/^    if (count > 0 \&\& 2 \* marked > count) flags |= VAULT_HEALTH_RUN;$/    (void)0;/' vault "audit: straight run flagged"
+mutant audit-reuse-off vault.c 's/^                    list\[dig\[k\].orig\].flags |= VAULT_HEALTH_REUSED;$/                    (void)0;/' vault "audit: exact counts"
+mutant audit-includes-trash vault.c 's/^        if (del \&\& \*del) continue;$/        (void)del;/' vault "audit: exact counts"
+mutant audit-empty-deleted vault.c 's/^        if (del \&\& \*del) continue;$/        if (del != NULL) continue;/' vault "audit: exact counts"
+mutant search-card-off tools.c 's/^        if (card \&\& !hit) hit = holds(json_string(card, "brand"), q, n) || holds(json_string(card, "cardholderName"), q, n);$/        (void)card;/' vault "search: matches card brand"
+mutant gui-lock-keeps-clip gui.c 's/^    if (clip_owned) {$/    if (false \&\& clip_owned) {/' gui "lock-clip: lock clears clipboard"
+mutant gui-modal-clickthrough gui.c 's/^        if (modal_open()) break;   \/\* no click-through to background controls while a modal is open \*\/$/        (void)0;/' gui "modal: click blocked before render"
+mutant gui-keyfile-ignored gui.c 's/^    const char \*kf = keyfile_path\[0\] ? keyfile_path : NULL;$/    const char *kf = NULL;/' gui "keyfile-gui: vault created with attached keyfile"
+mutant selftest-audit-skip selftest.c 's/^    password_health_audit(&r);$/    (void)password_health_audit;/' vault "self-test: "
 echo "mutants PASS $n caught"

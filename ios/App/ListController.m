@@ -361,8 +361,8 @@ static NSString *exportPath(void) { return [NSTemporaryDirectory() stringByAppen
     [Core call:@"status" args:nil then:^(NSDictionary *s) {
         BOOL had = [s[@"hasCode"] isKindOfClass:[NSNumber class]] && [s[@"hasCode"] boolValue];
         NSString *what = had ? @"This vault has a recovery code. A new one replaces it: the old one will open only backups made before now."
-            : @"A recovery code opens this vault when the master password is forgotten. From now on, this vault opens only in Vault "
-               "0.5.0 or later (0.4.4 to 0.4.6 leave it as it is; 0.4.3 and before would take it for damage).";
+            : @"A 256-bit post-quantum (ML-KEM-1024) recovery code opens this vault when the master password is forgotten, "
+               "and keeps working across master password changes (format 4, Vault 0.8.0 or later).";
         UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Recovery code" message:what preferredStyle:UIAlertControllerStyleAlert];
         [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
         [a addAction:[UIAlertAction actionWithTitle:had ? @"Make a new one" : @"Make one" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {

@@ -49,7 +49,7 @@ grep -E "^Test Case .*(passed|failed)|error: |\*\* (TEST|BUILD)" "$out/xcodebuil
 
 # what test4Files saved in On My iPhone: a copy of the vault file and a plain export holding every item
 echo "On My iPhone after the tests: $(ls "$files" 2>/dev/null | tr '\n' ' ')"
-if [ "$(head -c 7 "$files/passwords.vault" 2>/dev/null)" = vaultv1 ] &&
+if case "$(head -c 7 "$files/passwords.vault" 2>/dev/null)" in vaultv1|vaultv2|vaultv4) true;; *) false;; esac &&
    items=$(jq '.items | length' "$files/vault-export.json" 2>/dev/null) && [ "${items:-0}" -gt 0 ]; then
     echo "files PASS passwords.vault is a vault file; vault-export.json holds $items items"
 else

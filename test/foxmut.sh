@@ -16,7 +16,7 @@ mutant() {   # NAME FILE SED-EXPRESSION EXPECTED-FAIL-TEXT
       case $line in *"$dir/src/wasm.c"*"$dir/ext/core.wasm"*) ;; *) echo "MUTANT $name: no core.wasm line from make"; fail=$((fail+1)); return ;; esac
       eval "$line" || { echo "MUTANT $name: build failed"; fail=$((fail+1)); return; }
     else
-      (cd "$dir/src" && cc -std=c23 -O2 -D_GNU_SOURCE -I. --embed-dir="$OLDPWD" cli.c vault.c json.c tools.c crypto.c session.c nfc.c selftest.c -lm -static-pie -o ../vault) ||
+      (cd "$dir/src" && cc -std=c23 -O2 -D_GNU_SOURCE -pthread -I. --embed-dir="$OLDPWD" cli.c vault.c json.c tools.c crypto.c crypto_pq.c session.c nfc.c selftest.c -lm -static-pie -o ../vault) ||
         { echo "MUTANT $name: build failed"; fail=$((fail+1)); return; }
     fi
   else
@@ -45,4 +45,8 @@ mutant content-script-asks background.js 's/^  if (!ownPage(sender)) return/  if
 mutant ask-any-cmd background.js 's/m.message \&\& ASKS.has(m.message.cmd) ? ask/m.message ? ask/' "the popup asks the core only what it makes"
 mutant fill-moved-tab background.js 's/^    if (!m.origin || originOf(tab.url) !== m.origin) return .*$//; s/await fill(tab.id, m.origin,/await fill(tab.id, originOf(tab.url),/' "Fill after the tab moved says the page moved"
 mutant wasm-full wasm.c 's/session_request(text, length, SESSION_OWN, \&reply);/session_request(text, length, SESSION_FULL, \&reply);/' "the core inside Firefox gives no vault key"
+# row 17: the popup's made master password: no clipboard, Use only fills the fields, wiped after its time
+mutant fox-made-clipboard popup.js 's/onclick: () => { if (made) a.value = b.value = made; }/onclick: () => { if (made) { a.value = b.value = made; navigator.clipboard.writeText(made); } }/' "no clipboard call on the setup"
+mutant fox-made-use-makes popup.js 's/onclick: () => { if (made) a.value = b.value = made; }/onclick: () => { if (made) { a.value = b.value = made; make(); } }/' "Use this password fills both fields and makes no vault"
+mutant fox-made-no-timer popup.js 's/    madeTimer = setInterval(() => { if (Date.now() - madeAt >= madeSeconds \* 1000) forget(true); }, 250);/    madeTimer = null;/' "after its time only Resume shows"
 echo "foxtest negative control: $pass caught, $fail missed or broken"

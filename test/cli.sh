@@ -11,6 +11,7 @@ pass() { n=$((n + 1)); }
 fail() { echo "cli FAIL: $1"; cat "$T/out" 2>/dev/null | tail -20; exit 1; }
 play() { printf '%b' "$1" > "$P"; shift; build/ptyrun "$P" "$@" > "$T/out" 2>&1; }
 PW='sun rises over the hill'
+export PTYRUN_WAIT=${PTYRUN_WAIT:-30}   # an expect waits 30 s: three Argon2id unlocks in one play can pass 10 s on a loaded computer
 unlock="expect Master password:\nsend $PW\n"
 
 play "expect Master password:\nsend $PW\nexpect Again:\nsend $PW\nexpect Made.\n" "$V" init || fail init; pass
@@ -49,115 +50,126 @@ play "$unlock expect nothing matches" "$V" get "no such thing" password || true;
 play "expect Master password:\nsend wrong one\nexpect Wrong master password\nexpect Master password:\nsend $PW\nexpect saver" "$V" get bank user || fail "retry after a wrong password"; pass
 play "$unlock expect The master password now\nexpect Master password:\nsend wrong one\nexpect wrong master password" "$V" passwd || true
 grep -q "nothing was changed" "$T/out" || fail "passwd asks the master password first"; pass
-play "$unlock expect The master password now\nexpect Master password:\nsend $PW\nexpect New master password:\nsend moon sets\nexpect Again:\nsend moon sets\nexpect Changed." "$V" passwd || fail passwd; pass
-play "expect Master password:\nsend moon sets\nexpect b4nk!" "$V" get bank password || fail "new password opens"; pass
+play "$unlock expect The master password now\nexpect Master password:\nsend $PW\nexpect New master password:\nsend moon sets low tonight\nexpect Again:\nsend moon sets low tonight\nexpect Changed." "$V" passwd || fail passwd; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect b4nk!" "$V" get bank password || fail "new password opens"; pass
 "$V" check > "$T/check" || fail "check"; grep -q "whole" "$T/check" || fail "check whole"; pass
 cat > "$T/rp.json" <<'JSON'
 {"encrypted":false,"folders":[],"items":[{"id":"rp1","type":1,"reprompt":1,"name":"Safe box","login":{"uris":[],"username":"keeper","password":"s4fe!"},"revisionDate":"2026-01-01T00:00:00.000Z"}]}
 JSON
-play "expect Master password:\nsend moon sets\nexpect Saved." "$V" import "$T/rp.json" || fail "import re-prompt item"
-play "expect Master password:\nsend moon sets\nexpect asks for the master password\nsend wrong\nexpect wrong master password" "$V" get "safe box" password || true
+play "expect Master password:\nsend moon sets low tonight\nexpect Saved." "$V" import "$T/rp.json" || fail "import re-prompt item"
+play "expect Master password:\nsend moon sets low tonight\nexpect asks for the master password\nsend wrong\nexpect wrong master password" "$V" get "safe box" password || true
 ! grep -q "s4fe!" "$T/out" || fail "a wrong re-prompt shows nothing"; pass
-play "expect Master password:\nsend moon sets\nexpect asks for the master password\nsend moon sets\nexpect s4fe!" "$V" get "safe box" password || fail "re-prompt then shown"; pass
-play "expect Master password:\nsend moon sets\nexpect keeper" "$V" get "safe box" user || fail "the username needs no re-prompt"; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect asks for the master password\nsend moon sets low tonight\nexpect s4fe!" "$V" get "safe box" password || fail "re-prompt then shown"; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect keeper" "$V" get "safe box" user || fail "the username needs no re-prompt"; pass
 # a string holding U+0000 is shown with it marked and given whole by show, list and get
 cat > "$T/nul.json" <<'JSON'
 {"encrypted":false,"folders":[],"items":[{"id":"nul1","type":1,"name":"Nul\u0000box","notes":"x\u0000y","login":{"uris":[],"username":"nul","password":"a\u0000b"},"revisionDate":"2026-01-01T00:00:00.000Z"}]}
 JSON
-play "expect Master password:\nsend moon sets\nexpect Saved." "$V" import "$T/nul.json" || fail "import U+0000"
-play "expect Master password:\nsend moon sets\nexpect Updated" "$V" show "nul" --reveal || fail "show U+0000"
+play "expect Master password:\nsend moon sets low tonight\nexpect Saved." "$V" import "$T/nul.json" || fail "import U+0000"
+play "expect Master password:\nsend moon sets low tonight\nexpect Updated" "$V" show "nul" --reveal || fail "show U+0000"
 grep -aq 'x\\u0000y' "$T/out" && grep -aq 'a\\u0000b' "$T/out" && grep -aq 'Nul\\u0000box' "$T/out" || fail "show marks U+0000"; pass
-play "expect Master password:\nsend moon sets\nexpect ADDRESS" "$V" list || fail "list U+0000"; grep -aq 'Nul\\u0000box' "$T/out" || fail "list marks U+0000"; pass
-play "expect Master password:\nsend moon sets\nexpect b" "$V" get "nul" password || fail "get U+0000"
+play "expect Master password:\nsend moon sets low tonight\nexpect ADDRESS" "$V" list || fail "list U+0000"; grep -aq 'Nul\\u0000box' "$T/out" || fail "list marks U+0000"; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect b" "$V" get "nul" password || fail "get U+0000"
 od -An -c "$T/out" | tr -s ' ' | grep -q 'a \\0 b' || fail "get gives U+0000 whole"; pass
-play "expect Master password:\nsend moon sets\nexpect unencrypted\nexpect Master password:\nsend not it\nexpect wrong master password" "$V" export "$T/no.json" || true
+play "expect Master password:\nsend moon sets low tonight\nexpect unencrypted\nexpect Master password:\nsend not it\nexpect wrong master password" "$V" export "$T/no.json" || true
 [ ! -e "$T/no.json" ] || fail "export asks the master password first"; pass
-play "expect Master password:\nsend moon sets\nexpect unencrypted\nexpect Master password:\nsend moon sets\nexpect NOT encrypted" "$V" export "$T/out.json" || fail export
+play "expect Master password:\nsend moon sets low tonight\nexpect unencrypted\nexpect Master password:\nsend moon sets low tonight\nexpect NOT encrypted" "$V" export "$T/out.json" || fail export
 grep -q '"password": "b4nk!"' "$T/out.json" && [ "$(stat -c %a "$T/out.json")" = 600 ] || fail "export content and mode"; pass
-play "expect Master password:\nsend moon sets\nexpect items.\nsend bank\nexpect saver\nsend show 1\nexpect User\nsend lock\nexpect Locked\nsend quit\n" "$V" || fail interactive; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect items.\nsend bank\nexpect saver\nsend show 1\nexpect User\nsend lock\nexpect Locked\nsend quit\n" "$V" || fail interactive; pass
 "$V" gen -n 32 > "$T/gen" 2>/dev/null && [ "$(wc -c < "$T/gen")" -eq 33 ] || fail "gen length"; pass
 "$V" gen --words 4 > "$T/gen" 2>/dev/null && grep -Eq '^[A-Za-z0-9]+(-[A-Za-z0-9]+){3}$' "$T/gen" || fail "passphrase"; pass
 # copies elsewhere: one saved and recorded, checked with the vault's key, merged back without a second password
 mkdir -p "$T/stick"
 "$V" save-copy "$T/stick" > "$T/out" 2>&1 || fail "save-copy"; grep -q "A copy of save" "$T/out" || fail "save-copy says what it did"; pass
 "$V" check > "$T/check"; grep -q "^copies   last copy" "$T/check" || fail "check says the last copy"; pass
-play "expect Master password:\nsend moon sets\nexpect vault merge" "$V" check-copy "$T/stick/passwords.vault" || fail "check-copy"
+play "expect Master password:\nsend moon sets low tonight\nexpect vault merge" "$V" check-copy "$T/stick/passwords.vault" || fail "check-copy"
 grep -q "opens with this vault's key" "$T/out" && grep -q "the same" "$T/out" || fail "check-copy compares"; pass
-play "expect Master password:\nsend moon sets\nexpect Merged" "$V" merge "$T/stick/passwords.vault" || fail "merge a copy without asking its password"; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect Merged" "$V" merge "$T/stick/passwords.vault" || fail "merge a copy without asking its password"; pass
 # a number from the last list names the item as it is now: a merge that replaced it (the copy edited elsewhere) leaves
 # `edit 2` editing the item in the vault, not one that is no longer there
-play "expect Master password:\nsend moon sets\nexpect Name\nsend \nexpect User\nsend copy-user\nexpect Password\nsend \nexpect Address\nsend \nexpect Authenticator\nsend \nexpect Notes\nsend \n" "$V" --vault "$T/stick/passwords.vault" edit bank || fail "edit the copy"
-play "expect Master password:\nsend moon sets\nexpect items.\nsend list\nexpect ADDRESS\nsend merge $T/stick/passwords.vault\nexpect Merged\nsend edit 2\nexpect Name\nsend \nexpect User\nsend after-merge\nexpect Password\nsend \nexpect Address\nsend \nexpect Authenticator\nsend \nexpect Notes\nsend \nexpect vault>\nsend quit\n" "$V" || fail "list, merge, edit 2"
-play "expect Master password:\nsend moon sets\nexpect after-merge" "$V" get bank user || fail "the edit after a merge is in the vault"; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect Name\nsend \nexpect User\nsend copy-user\nexpect Password\nsend \nexpect Address\nsend \nexpect Authenticator\nsend \nexpect Notes\nsend \n" "$V" --vault "$T/stick/passwords.vault" edit bank || fail "edit the copy"
+play "expect Master password:\nsend moon sets low tonight\nexpect items.\nsend list\nexpect ADDRESS\nsend merge $T/stick/passwords.vault\nexpect Merged\nsend edit 2\nexpect Name\nsend \nexpect User\nsend after-merge\nexpect Password\nsend \nexpect Address\nsend \nexpect Authenticator\nsend \nexpect Notes\nsend \nexpect vault>\nsend quit\n" "$V" || fail "list, merge, edit 2"
+play "expect Master password:\nsend moon sets low tonight\nexpect after-merge" "$V" get bank user || fail "the edit after a merge is in the vault"; pass
 # a line of spaces, and 16 words, at the prompt: nothing read past what was typed (the build with ASan says so)
-play "expect Master password:\nsend moon sets\nexpect items.\nsend  \nexpect vault>\nsend a b c d e f g h i j k l m n o p\nexpect Nothing matches\nsend quit\n" "$T/vault-asan" || fail "spaces and 16 words at the prompt"
+play "expect Master password:\nsend moon sets low tonight\nexpect items.\nsend  \nexpect vault>\nsend a b c d e f g h i j k l m n o p\nexpect Nothing matches\nsend quit\n" "$T/vault-asan" || fail "spaces and 16 words at the prompt"
 ! grep -q "Sanitizer" "$T/out" || fail "spaces and 16 words: a sanitizer report"; pass
 # recover while the vault is open: a wrong code leaves it locked, and the next command asks the master password
-play "expect Master password:\nsend moon sets\nexpect items.\nsend recover\nexpect Recovery code:\nsend 0410-6105-0R3G-G28A-1C60-T3GF-208H-4VM8\nexpect Wrong recovery code\nsend list\nexpect Master password:\nsend moon sets\nexpect ADDRESS\nsend quit\n" "$V" || fail "recover while open, a wrong code, then list"; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect items.\nsend recover\nexpect Recovery code:\nsend 0410-6105-0R3G-G28A-1C60-T3GF-208H-4VM8\nexpect Wrong recovery code\nsend list\nexpect Master password:\nsend moon sets low tonight\nexpect ADDRESS\nsend quit\n" "$V" || fail "recover while open, a wrong code, then list"; pass
 # an address added to an item whose uris are null (from an import) is kept
 cat > "$T/nulluris.json" <<'JSON'
 {"encrypted":false,"folders":[],"items":[{"id":"nu1","type":1,"name":"Null uris","login":{"uris":null,"username":"nu","password":"nu-1"},"revisionDate":"2026-01-01T00:00:00.000Z"}]}
 JSON
-play "expect Master password:\nsend moon sets\nexpect Saved." "$V" import "$T/nulluris.json" || fail "import null uris"
-play "expect Master password:\nsend moon sets\nexpect Name\nsend \nexpect User\nsend \nexpect Password\nsend \nexpect Address\nsend https://null.test/\nexpect Authenticator\nsend \nexpect Notes\nsend \n" "$V" edit "null uris" || fail "edit null uris"
-play "expect Master password:\nsend moon sets\nexpect null.test" "$V" get "null uris" address || fail "the address is kept"; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect Saved." "$V" import "$T/nulluris.json" || fail "import null uris"
+play "expect Master password:\nsend moon sets low tonight\nexpect Name\nsend \nexpect User\nsend \nexpect Password\nsend \nexpect Address\nsend https://null.test/\nexpect Authenticator\nsend \nexpect Notes\nsend \n" "$V" edit "null uris" || fail "edit null uris"
+play "expect Master password:\nsend moon sets low tonight\nexpect null.test" "$V" get "null uris" address || fail "the address is kept"; pass
 # a re-prompt item shown without the master password: no code, notes or fields
 cat > "$T/closed.json" <<'JSON'
 {"encrypted":false,"folders":[],"items":[{"id":"rp2","type":1,"reprompt":1,"name":"Closed box","notes":"secret-note","fields":[{"name":"pin","value":"field-secret","type":0}],"login":{"uris":[],"username":"kc","password":"closed-1","totp":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"},"revisionDate":"2026-01-01T00:00:00.000Z"}]}
 JSON
-play "expect Master password:\nsend moon sets\nexpect Saved." "$V" import "$T/closed.json" || fail "import closed box"
-play "expect Master password:\nsend moon sets\nexpect asks for the master password before its secrets" "$V" show "closed box" || fail "show a re-prompt item"
+play "expect Master password:\nsend moon sets low tonight\nexpect Saved." "$V" import "$T/closed.json" || fail "import closed box"
+play "expect Master password:\nsend moon sets low tonight\nexpect asks for the master password before its secrets" "$V" show "closed box" || fail "show a re-prompt item"
 ! grep -q "secret-note" "$T/out" && ! grep -q "field-secret" "$T/out" && ! grep -Eq 'Code +[0-9]{6}' "$T/out" || fail "show hides a re-prompt item's code, notes and fields"; pass
 # a stored name with terminal controls (an escape sequence) is shown, never sent to the terminal
 printf '{"encrypted":false,"folders":[],"items":[{"id":"esc1","type":1,"name":"Esc\\u001b]0;pwned\\u0007box","login":{"uris":[],"username":"e","password":"e-1"},"revisionDate":"2026-01-01T00:00:00.000Z"}]}\n' > "$T/esc.json"
-play "expect Master password:\nsend moon sets\nexpect Saved." "$V" import "$T/esc.json" || fail "import an escape"
-play "expect Master password:\nsend moon sets\nexpect ADDRESS" "$V" list || fail "list with an escape"
+play "expect Master password:\nsend moon sets low tonight\nexpect Saved." "$V" import "$T/esc.json" || fail "import an escape"
+play "expect Master password:\nsend moon sets low tonight\nexpect ADDRESS" "$V" list || fail "list with an escape"
 grep -q 'Esc\\u001b\]0;pwned\\u0007box' "$T/out" && ! grep -q "$(printf '\033]0;pwned')" "$T/out" || fail "list shows controls, sends none"; pass
 # a stored identity member name with terminal controls is shown marked, never sent to the terminal
 printf '{"encrypted":false,"folders":[],"items":[{"id":"idesc1","type":4,"name":"IdEsc","identity":{"title\\u001b]0;pwned\\u0007x":"Mr"},"revisionDate":"2026-01-01T00:00:00.000Z"}]}\n' > "$T/idesc.json"
-play "expect Master password:\nsend moon sets\nexpect Saved." "$V" import "$T/idesc.json" || fail "import an identity escape"
-play "expect Master password:\nsend moon sets\nexpect Mr" "$V" show IdEsc || fail "show an identity escape"
+play "expect Master password:\nsend moon sets low tonight\nexpect Saved." "$V" import "$T/idesc.json" || fail "import an identity escape"
+play "expect Master password:\nsend moon sets low tonight\nexpect Mr" "$V" show IdEsc || fail "show an identity escape"
 grep -q 'title\\u001b\]0;pwned\\u0007x' "$T/out" && ! grep -q "$(printf '\033]0;pwned')" "$T/out" || fail "show marks a member name's controls"; pass
 # an add whose input ends before every question is answered saves nothing
-play "expect Master password:\nsend moon sets\nexpect Name\neof" "$V" add || true
+play "expect Master password:\nsend moon sets low tonight\nexpect Name\neof" "$V" add || true
 grep -q "nothing was saved" "$T/out" || fail "add says nothing was saved"
-play "expect Master password:\nsend moon sets\nexpect ADDRESS" "$V" list || fail "list after"
+play "expect Master password:\nsend moon sets low tonight\nexpect ADDRESS" "$V" list || fail "list after"
 ! grep -q Unnamed "$T/out" || fail "no empty login was saved"; pass
 # a recovery code: shown once, it opens the vault when the master password is forgotten, then a new one is set (here the
 # same one again, so the rows after go on as they were)
 # shown, then "no": nothing is made; shown again, then "yes": in force
-play "expect Master password:\nsend moon sets\nexpect second way in\nexpect Master password:\nsend moon sets\nexpect shown this once\nexpect Type yes\nsend no\nexpect No code was made" "$V" recovery || fail "recovery, not written down"
+play "expect Master password:\nsend moon sets low tonight\nexpect second way in\nexpect Master password:\nsend moon sets low tonight\nexpect shown this once\nexpect Type yes\nsend no\nexpect No code was made" "$V" recovery || fail "recovery, not written down"
 "$V" check > "$T/check"; grep -q "^recovery none" "$T/check" || fail "a code shown and not written down is not made"; pass
-play "expect Master password:\nsend moon sets\nexpect second way in\nexpect Master password:\nsend moon sets\nexpect shown this once\nexpect Type yes\nsend yes\nexpect In force" "$V" recovery || fail "recovery"
-CODE=$(grep -o '[0-9A-Z]\{4\}\(-[0-9A-Z]\{4\}\)\{7\}' "$T/out" | head -1)
+play "expect Master password:\nsend moon sets low tonight\nexpect second way in\nexpect Master password:\nsend moon sets low tonight\nexpect shown this once\nexpect Type yes\nsend yes\nexpect In force" "$V" recovery || fail "recovery"
+CODE=$(grep -o '[0-9A-Z]\{4\}\(-[0-9A-Z]\{4\}\)\{13\}' "$T/out" | head -1)
 [ -n "$CODE" ] || fail "recovery shows a code"; pass
 # a page to print: written where its owner says (a new file, owner only), holding the code; asked again after
-play "expect Master password:\nsend moon sets\nexpect second way in\nexpect Master password:\nsend moon sets\nexpect Type yes to make\nsend yes\nexpect shown this once\nexpect Type yes\nsend p\nexpect A new file\nsend $T/sheet.txt\nexpect Written down or printed?\nsend yes\nexpect In force" "$V" recovery || fail "recovery with a page to print"
-CODE=$(grep -o '[0-9A-Z]\{4\}\(-[0-9A-Z]\{4\}\)\{7\}' "$T/out" | head -1)
+play "expect Master password:\nsend moon sets low tonight\nexpect second way in\nexpect Master password:\nsend moon sets low tonight\nexpect Type yes to make\nsend yes\nexpect shown this once\nexpect Type yes\nsend p\nexpect A new file\nsend $T/sheet.txt\nexpect Written down or printed?\nsend yes\nexpect In force" "$V" recovery || fail "recovery with a page to print"
+CODE=$(grep -o '[0-9A-Z]\{4\}\(-[0-9A-Z]\{4\}\)\{13\}' "$T/out" | head -1)
 grep -q "    $CODE" "$T/sheet.txt" && grep -q "passwords.vault" "$T/sheet.txt" && grep -q "Where to keep it" "$T/sheet.txt" || fail "the page holds the code and what it opens"
 [ "$(stat -c %a "$T/sheet.txt")" = 600 ] || fail "the page is the owner's only"; pass
-play "expect Master password:\nsend moon sets\nexpect second way in\nexpect Master password:\nsend moon sets\nexpect Type yes to make\nsend yes\nexpect shown this once\nexpect Type yes\nsend p\nexpect A new file\nsend $T/sheet.txt\nexpect Written down or printed?\nsend no\nexpect No new code" "$V" recovery || fail "a page is never written over"
+play "expect Master password:\nsend moon sets low tonight\nexpect second way in\nexpect Master password:\nsend moon sets low tonight\nexpect Type yes to make\nsend yes\nexpect shown this once\nexpect Type yes\nsend p\nexpect A new file\nsend $T/sheet.txt\nexpect Written down or printed?\nsend no\nexpect No new code" "$V" recovery || fail "a page is never written over"
 grep -q "a file is there already" "$T/out" && grep -q "    $CODE" "$T/sheet.txt" || fail "the page already there is kept"; pass
-"$V" check > "$T/check"; grep -q "^recovery a code is set" "$T/check" && grep -q "format 2" "$T/check" || fail "check says format 2 and the code"; pass
-play "expect Recovery code:\nsend $CODE\nexpect New master password:\nsend moon sets\nexpect Again:\nsend moon sets\nexpect Changed" "$V" recover || fail "recover"; pass
+"$V" check > "$T/check"; grep -q "^recovery a code is set (post-quantum ML-KEM-1024" "$T/check" && grep -q "format 4" "$T/check" || fail "check says format 4 and PQ code"; pass
+play "expect Recovery code:\nsend $CODE\nexpect New master password:\nsend moon sets low tonight\nexpect Again:\nsend moon sets low tonight\nexpect Changed" "$V" recover || fail "recover"; pass
 play "expect Recovery code:\nsend AAAA-BBBB\nexpect as typed" "$V" recover || true; grep -q "not a recovery code as typed" "$T/out" || fail "a mistyped code is said to be one"; pass
 # another vault's code (the golden format 2 sample's): well formed, so it is tried, and wrong here
 play "expect Recovery code:\nsend 0410-6105-0R3G-G28A-1C60-T3GF-208H-4VM8\nexpect Wrong recovery code" "$V" recover || true; grep -q "Wrong recovery code" "$T/out" || fail "a wrong code is refused"; pass
-# a new master password made with the password gives the vault a new key the code cannot follow: it is dropped, and
-# said; a new code then makes the vault format 2 again
-play "expect Master password:\nsend moon sets\nexpect The master password now\nexpect Master password:\nsend moon sets\nexpect New master password:\nsend moon sets\nexpect Again:\nsend moon sets\nexpect no longer opens" "$V" passwd || fail "passwd says the code is dropped"; pass
-"$V" check > "$T/check"; grep -q "^recovery none" "$T/check" && grep -q "format 1" "$T/check" || fail "check says no code, format 1"; pass
-play "expect Master password:\nsend moon sets\nexpect second way in\nexpect Master password:\nsend moon sets\nexpect shown this once\nexpect Type yes\nsend yes\nexpect In force" "$V" recovery || fail "a code again"; pass
+# format 4: a new master password made with the password rotates the data key AND re-wraps it for the PQ recovery code,
+# so the printed recovery code keeps working across password changes!
+play "expect Master password:\nsend moon sets low tonight\nexpect The master password now\nexpect Master password:\nsend moon sets low tonight\nexpect New master password:\nsend moon sets low tonight\nexpect Again:\nsend moon sets low tonight\nexpect re-wrapped" "$V" passwd || fail "passwd keeps PQ recovery code"; pass
+"$V" check > "$T/check"; grep -q "^recovery a code is set (post-quantum ML-KEM-1024" "$T/check" && grep -q "format 4" "$T/check" || fail "check still says format 4 and PQ code"; pass
+play "expect Recovery code:\nsend $CODE\nexpect New master password:\nsend moon sets low tonight\nexpect Again:\nsend moon sets low tonight\nexpect Changed" "$V" recover || fail "existing PQ recovery code survives passwd"; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect second way in\nexpect Master password:\nsend moon sets low tonight\nexpect Type yes to make\nsend yes\nexpect shown this once\nexpect Type yes\nsend yes\nexpect In force" "$V" recovery || fail "a replacement code"; pass
 printf 'garbage' > "$T/vault-data/passwords.vault"
-play "expect Master password:\nsend moon sets\nexpect damaged\nexpect b4nk!" "$V" get bank password || fail "damaged vault opens from backup"; pass
+play "expect Master password:\nsend moon sets low tonight\nexpect damaged\nexpect b4nk!" "$V" get bank password || fail "damaged vault opens from backup"; pass
 "$V" check > "$T/check" && grep -q whole "$T/check" || fail "repaired"; pass
-# no empty master password is made: it would open the vault on Enter alone
+# Enter alone at init makes one (row 17): shown on the terminal only (stdout to a file holds none of it), 8 EFF words, then
+# 20 characters on c; nothing is made until the person types a password twice; weak and leaked passwords (row 16) are asked again
 E="$T/empty"; rm -rf "$E"; mkdir -p "$E/vault-data"; cp "$B/vault" "$E/"
-play "expect Master password:\nsend \nexpect Again:\nsend \nexpect empty one" "$E/vault" init || true
-grep -q "empty one" "$T/out" && [ ! -e "$E/vault-data/passwords.vault" ] || fail "init refuses an empty master password"; pass
+play "expect Master password:\nsend \nexpect only way in besides the recovery code\nexpect Master password:\nsend c\nexpect 8 words instead\nexpect Master password:\nsend short one\nexpect at least 12 characters (this one has 9)\nexpect Master password:\nsend aaaaaaaaaaaaaa\nexpect straight run\nexpect Master password:\nsend password1234\nexpect common leaked password\nexpect Master password:\neof" /bin/sh -c "\"\$0\" init > \"\$1\"" "$E/vault" "$E/stdout.txt" || true
+tr -d '\r' < "$T/out" > "$T/out.lines"
+words=$(grep -E '^    [A-Z][A-Za-z0-9]+(-[A-Za-z0-9]+){7,}$' "$T/out.lines" | head -1 | tr -d ' ')
+chars=$(grep -E '^    [[:graph:]]{20}$' "$T/out.lines" | head -1 | tr -d ' ')
+[ ${#words} -ge 24 ] && [ ${#chars} -eq 20 ] && grep -q "about 109 bits: a single 4070-class graphics card would need about .* years on average" "$T/out" ||
+    fail "init: Enter alone shows 8 EFF words with a number, c 20 characters, and their bits in words"
+[ ! -e "$E/vault-data/passwords.vault" ] || fail "init: nothing is made from a shown password alone"
+! grep -rqF -- "$words" "$E" && ! grep -rqF -- "$chars" "$E" || fail "init: a shown password reached a file"
+grep -q "Enter alone" "$E/stdout.txt" || fail "init: stdout carries the rest"; pass
+play "expect Master password:\nsend \nexpect only way in\nexpect Master password:\nsend $PW\nexpect Again:\nsend $PW and more\nexpect do not match" "$E/vault" init || true
+[ ! -e "$E/vault-data/passwords.vault" ] || fail "init: two that differ make nothing"; pass
 # a long master password is read whole, not cut at 1023 bytes
 L="$T/long"; rm -rf "$L"; mkdir -p "$L/vault-data"; cp "$B/vault" "$L/"
-LONG=$(head -c 3000 /dev/zero | tr '\0' 'k')
+LONG=$(head -c 3000 /dev/zero | tr '\0' 'k' | sed 's/kkkk/kq7z/g')   # no run (row 16)
 play "expect Master password:\nsend $LONG\nexpect Again:\nsend $LONG\nexpect Made.\n" "$L/vault" init || fail "init with a 3000-byte password"; pass
 printf 'name,url,username,password\nRouter,http://10.0.0.1,admin,r0uter-pw\n' > "$L/r.csv"
 play "expect Master password:\nsend $LONG\nexpect Saved." "$L/vault" import "$L/r.csv" || fail "a 3000-byte password opens"; pass
@@ -189,7 +201,7 @@ play "$unlock expect File password\nsend one\nexpect Wrong\nexpect File password
 play "$unlock expect The vault is empty" "$X/w/vault" list || fail "three wrong file passwords: nothing imported"; pass
 play "$unlock expect Account restricted" "$X/w/vault" import test/bitwarden/account-restricted.json || true
 grep -q "Password protected" "$T/out" && ! grep -q Saved "$T/out" || fail "an account-restricted export is refused, with how to export again"; pass
-# growing waits after wrong secrets (SPEC.md row 15): 5 wrong in a row, then each try waits (30 s, doubling, 1 hour at
+# growing waits after wrong secrets: 5 wrong in a row, then each try waits (30 s, doubling, 1 hour at
 # most), counted in vault-data/passwords.vault.wait across runs; time moves here by back-dating that file (the clocks
 # its two numbers are: the date, and seconds since the computer started, as /proc/uptime counts them)
 G="$T/wait"; rm -rf "$G"; mkdir -p "$G/vault-data"; cp "$B/vault" "$G/"; W="$G/vault-data/passwords.vault.wait"
@@ -223,4 +235,30 @@ grep -q "Wrong master password" "$T/out" && ! grep -q "Next try" "$T/out" && gre
 rm -f "$W"
 play "expect Master password:\nsend no 1\nexpect Wrong master password\nexpect Master password:\n" "$G/vault" list || true
 ! grep -q "Next try" "$T/out" && grep -q "^vault wait 1 wrong 1 wall" "$W" || fail "wait: a missing counter file counts from 0"; pass
+# optional 256-bit keyfile: keyfile-new (0600, no overwrite), init --keyfile, check, refusal without/wrong keyfile, unlock with --keyfile and VAULT_KEYFILE
+KF="$T/kf"; rm -rf "$KF"; mkdir -p "$KF"; cp "$B/vault" "$KF/"
+"$KF/vault" keyfile-new "$KF/my.key" > "$T/out" 2>&1 || fail "keyfile-new"
+[ "$(stat -c %a "$KF/my.key")" = 600 ] && [ "$(wc -c < "$KF/my.key")" -eq 32 ] || fail "keyfile mode and size"; pass
+if "$KF/vault" keyfile-new "$KF/my.key" > "$T/out" 2>&1; then fail "keyfile-new refuses overwrite"; fi; pass
+"$KF/vault" keyfile-new "$KF/other.key" > "$T/out" 2>&1 || fail "second keyfile"
+play "expect Master password:\nsend $PW\nexpect Again:\nsend $PW\nexpect Keyfile bound:\nexpect Save a copy elsewhere now?\nsend \nexpect Not now" "$KF/vault" --vault "$KF/kf.vault" --keyfile "$KF/my.key" init || fail "init with keyfile"; pass
+"$KF/vault" --vault "$KF/kf.vault" check > "$T/check" && grep -q "^keyfile  required" "$T/check" || fail "check reports keyfile required"; pass
+play "$unlock expect requires its keyfile" "$KF/vault" --vault "$KF/kf.vault" list || true
+grep -q "requires its keyfile" "$T/out" || fail "opening keyfile vault without keyfile refuses"; pass
+play "$unlock expect Wrong master password" "$KF/vault" --vault "$KF/kf.vault" --keyfile "$KF/other.key" list || true
+grep -q "Wrong master password" "$T/out" || fail "wrong keyfile refused"; pass
+play "$unlock expect The vault is empty" "$KF/vault" --vault "$KF/kf.vault" --keyfile "$KF/my.key" list || fail "right keyfile opens"; pass
+VAULT_KEYFILE="$KF/my.key" play "$unlock expect The vault is empty" "$KF/vault" --vault "$KF/kf.vault" list || fail "VAULT_KEYFILE env opens"; pass
+# offline password health audit: detects leaked, reused, weak passwords with zero plaintext secrets in text or JSON output
+AU="$T/audit"; rm -rf "$AU"; mkdir -p "$AU"; cp "$B/vault" "$AU/"
+play "expect Master password:\nsend $PW\nexpect Again:\nsend $PW\nexpect Save a copy elsewhere now?\nsend \nexpect Not now" "$AU/vault" --vault "$AU/a.vault" init || fail "audit: init"
+printf 'name,url,username,password\nGood,https://good.test,u1,Strong-Unique-99!#\nLeaked,https://leak.test,u2,password1234\nReuse1,https://r1.test,u3,SamePass-Unique-42!\nReuse2,https://r2.test,u4,SamePass-Unique-42!\nShort,https://s.test,u5,tiny7!\n' > "$AU/in.csv"
+play "$unlock expect Saved." "$AU/vault" --vault "$AU/a.vault" import "$AU/in.csv" || fail "audit: import"; pass
+play "$unlock expect Password health:" "$AU/vault" --vault "$AU/a.vault" audit || fail "audit: text report"
+grep -q "Leaked" "$T/out" && grep -q "Reuse1" "$T/out" && grep -q "Reuse2" "$T/out" && grep -q "Short" "$T/out" || fail "audit: names flagged logins"
+! grep -q "password1234" "$T/out" && ! grep -q "SamePass-Unique-42!" "$T/out" && ! grep -q "tiny7!" "$T/out" && ! grep -q "Strong-Unique-99!#" "$T/out" ||
+    fail "audit: text output leaked a password!"; pass
+play "$unlock expect \"issues\"" "$AU/vault" --vault "$AU/a.vault" audit --json || fail "audit: json report"
+grep -q '"flagged": 4' "$T/out" && grep -q '"leaked": 1' "$T/out" && grep -q '"reused": 2' "$T/out" || fail "audit: json counts"
+! grep -q "password1234" "$T/out" && ! grep -q "SamePass-Unique-42!" "$T/out" && ! grep -q "tiny7!" "$T/out" || fail "audit: json output leaked a password!"; pass
 echo "cli PASS $n checks"

@@ -27,6 +27,8 @@ targetTemplates:
         compilerFlags: "-std=c2x -D_DARWIN_C_SOURCE -ffp-contract=off"
       - path: ../crypto.c
         compilerFlags: "-std=c2x -D_DARWIN_C_SOURCE -ffp-contract=off"
+      - path: ../crypto_pq.c
+        compilerFlags: "-std=c2x -D_DARWIN_C_SOURCE -ffp-contract=off"
       - path: ../session.c
         compilerFlags: "-std=c2x -D_DARWIN_C_SOURCE -ffp-contract=off"
       - path: ../nfc.c

@@ -1,6 +1,7 @@
 #include "tools.h"
 #include "nfc.h"
 #include "crypto.h"
+#include "wordlist_eff.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,22 +35,24 @@ static bool pick(const char *set, char *out)
 bool generate(const GenOptions *o, char *out, size_t size, double *bits)
 {
     if (o->words > 0) {
-        static const char consonants[] = "bdfgjklmnprstvz", vowels[] = "aeiou";
         int words = o->words > 20 ? 20 : o->words;
         uint32_t with_number = 0, digit = 0;
         if (o->number && (!random_below((uint32_t)words, &with_number) || !random_below(10, &digit))) return false;
         size_t n = 0;
         for (int w = 0; w < words; w++) {
-            if (w && o->separator) { if (n + 1 >= size) { wipe(out, size); return false; } out[n++] = o->separator; }
-            for (int k = 0; k < 5; k++) {
-                if (n + 2 >= size || !pick(k % 2 ? vowels : consonants, &out[n])) { wipe(out, size); return false; }
-                if (k == 0 && o->capitalize) out[n] = (char)toupper((unsigned char)out[n]);
-                n++;
-            }
+            uint32_t idx = 0;
+            if (!random_below(EFF_WORD_COUNT, &idx)) { wipe(out, size); return false; }
+            const char *word = eff_word_at(idx);
+            size_t wl = strlen(word);
+            size_t need = (w && o->separator ? 1 : 0) + wl + (o->number && (uint32_t)w == with_number ? 2 : 1);
+            if (n + need > size) { wipe(out, size); return false; }
+            if (w && o->separator) out[n++] = o->separator;
+            for (size_t k = 0; k < wl; k++)
+                out[n++] = (k == 0 && o->capitalize) ? (char)toupper((unsigned char)word[k]) : word[k];
             if (o->number && (uint32_t)w == with_number) out[n++] = (char)('0' + digit);
         }
         out[n] = 0;
-        if (bits) *bits = words * log2(15.0 * 5 * 15 * 5 * 15) + (o->number ? log2(10.0 * words) : 0);
+        if (bits) *bits = words * log2((double)EFF_WORD_COUNT) + (o->number ? log2(10.0 * words) : 0);
         return true;
     }
     char upper[32] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", lower[32] = "abcdefghijklmnopqrstuvwxyz", digits[16] = "0123456789";
@@ -83,6 +86,38 @@ bool generate(const GenOptions *o, char *out, size_t size, double *bits)
     out[length] = 0;
     if (!ok) { wipe(out, size); return false; }
     if (bits) *bits = length * log2((double)strlen(all));
+    return true;
+}
+
+/* A time in plain words: "about 3 hours", "about 17 quadrillion years" (short-scale names; no exponents). */
+static void time_said(double seconds, char *out, size_t size)
+{
+    static const char *const scale[] = {"", " thousand", " million", " billion", " trillion", " quadrillion", " quintillion",
+                                        " sextillion", " septillion", " octillion", " nonillion", " decillion"};
+    const double year = 365.25 * 86400;
+    if (seconds < 60) { snprintf(out, size, "less than a minute"); return; }
+    if (seconds < 3600) { snprintf(out, size, "about %.0f minutes", seconds / 60); return; }
+    if (seconds < 86400) { snprintf(out, size, "about %.0f hours", seconds / 3600); return; }
+    if (seconds < year) { snprintf(out, size, "about %.0f days", seconds / 86400); return; }
+    double y = seconds / year;
+    size_t k = 0;
+    while (y >= 1000 && k + 1 < sizeof scale / sizeof *scale) { y /= 1000; k++; }
+    if (y >= 1000) snprintf(out, size, "more than a thousand decillion years");
+    else snprintf(out, size, "about %.0f%s years", y, scale[k]);
+}
+
+bool master_generate(bool characters, char *out, size_t size, double *bits, char *said, size_t said_size)
+{
+    GenOptions o = GEN_DEFAULT;
+    if (characters) o.length = MASTER_CHARACTERS;
+    else o.words = MASTER_WORDS;
+    double b;
+    if (!generate(&o, out, size, &b)) return false;
+    char t[80];
+    time_said(exp2(b - 1) / MASTER_CARD_GUESSES, t, sizeof t);   /* on average half the space */
+    snprintf(said, said_size, "about %.0f bits: a single 4070-class graphics card would need %s on average to guess it "
+             "(an ESTIMATE: %d guesses a second)", floor(b), t, MASTER_CARD_GUESSES);
+    if (bits) *bits = b;
     return true;
 }
 
@@ -778,8 +813,19 @@ bool item_matches(Vault *v, const Json *item, const char *query)
                    holds(json_string(item, "notes"), q, n) || holds(vault_folder_name(v, json_string(item, "folderId")), q, n);
         Json *uris = json_get(json_get(item, "login"), "uris");
         for (Json *u = uris ? uris->child : NULL; u && !hit; u = u->next) hit = holds(json_string(u, "uri"), q, n);
+        Json *card = json_get(item, "card");
+        if (card && !hit) hit = holds(json_string(card, "brand"), q, n) || holds(json_string(card, "cardholderName"), q, n);
+        Json *ident = json_get(item, "identity");
+        if (ident && !hit)
+            hit = holds(json_string(ident, "firstName"), q, n) || holds(json_string(ident, "lastName"), q, n) ||
+                  holds(json_string(ident, "email"), q, n) || holds(json_string(ident, "company"), q, n) ||
+                  holds(json_string(ident, "username"), q, n);
         Json *fields = json_get(item, "fields");
-        for (Json *f = fields ? fields->child : NULL; f && !hit; f = f->next) hit = holds(json_string(f, "name"), q, n);
+        for (Json *f = fields ? fields->child : NULL; f && !hit; f = f->next) {
+            hit = holds(json_string(f, "name"), q, n);
+            if (!hit && json_int(f, "type", 0) == 0 && !item_reprompt(item))
+                hit = holds(json_string(f, "value"), q, n);
+        }
         if (!hit) return false;
         q += n;
     }

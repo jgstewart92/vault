@@ -3,12 +3,32 @@
 ## It protects
 
 - The vault file wherever it goes (a lost USB stick, a copied file, a backup in someone else's hands). The contents are
-  sealed with XChaCha20-Poly1305 under a key made from the master password by Argon2id with 256 MiB and 3 passes: whoever
-  has the file must guess the master password, and each guess costs them that memory and about half a second of a
-  desktop processor: a 6-core desktop made about 10 guesses a second with all its cores (measured; a
-  graphics card perhaps 50 to 200, an estimate). Unsealed, the file (FORMAT.md) shows only its key settings, how many saves it has had, when the last
-  one was, its size, and (format 2) that a recovery code exists. Beside it, the backups' names show each kept save's
-  time and number, and PATH.copies where copies went.
+  sealed with XChaCha20-Poly1305 under a random 256-bit data key wrapped by Argon2id (256 MiB, 3 passes, 4 lanes;
+  computed in parallel across 4 threads on Unix for faster unlock with unchanged per-core attacker cost): whoever has
+  the file must guess the master password (and hold the optional 256-bit keyfile, if bound). On a 6-core desktop,
+  unlocking takes about 150 ms in parallel while all cores together still make only ~10 guesses a second (a graphics
+  card perhaps 50 to 200, an estimate). Unsealed, a format 4 file (FORMAT.md) shows only its key settings, save counter,
+  save timestamp, whether a keyfile or recovery code slot exists, and a size rounded up to 16 KiB buckets (trailing
+  space padding inside the XChaCha20-Poly1305 seal hides exact vault size and individual edits). Beside it, the
+  backups' names show each kept save's time and number, and PATH.copies where copies went.
+- A master password too easy to guess, when it is chosen: every
+  front end refuses a new master password (at setup and at every change) under 12 characters (counted as Unicode
+  characters after NFC), one that is mostly one character repeated or a straight run (aaaa, abcd, 4321, qwerty), or one
+  matching the SecLists top 10,000 leaked passwords (exact match or with up to 6 leading/trailing digits or symbols,
+  catching variants like "password1234" and "Password2026!"). The rule is one function in the core (vault_password_ok),
+  so no front end can skip it. A vault keyed before 0.6.3 with a weaker master password still opens (no one is locked
+  out); each unlock warns that a stronger one is due. At first setup "Make one for me" draws real English words from the
+  EFF Large Wordlist (8 words with a digit, ~110 bits, LICENSE-WORDLISTS) or 20 random characters (~122 bits): shown
+  only on that screen, never on the clipboard or in a file, and wiped with its fields after 5 minutes.
+- Optional 256-bit keyfile (--keyfile FILE / VAULT_KEYFILE; `vault keyfile-new FILE`): hashes the keyfile with
+  BLAKE2b-256 and mixes it into Argon2id's `secret` parameter (format 4 slot kind 4). An attacker who copies only the
+  vault file without the keyfile faces 256 bits of missing key material regardless of the password.
+- A forgotten master password, once a recovery code was made: a format 4 recovery code carries 256 random bits plus a
+  24-bit typo check (56 Crockford base32 characters) and derives an ML-KEM-1024 (FIPS 203) post-quantum keypair via
+  Argon2id. Only the public encapsulation key is stored in the vault, so changing the master password rotates the data
+  key AND automatically re-wraps it for the printed recovery code (the sheet keeps working across routine password
+  changes while old master passwords + old backups stay locked out). Guessing the code from the file faces 256 bits of
+  entropy plus Argon2id plus ML-KEM-1024. Legacy format 2 (144-bit) recovery codes remain readable for compatibility.
 - The vault against damage: a checksum tells a damaged file before any password is asked, a save is written beside the
   vault, read back and renamed over it, so a cut at any moment leaves the old vault or the new one whole, and every save
   keeps a backup that opens when the vault does not. A damaged file is kept beside the vault before anything is written
@@ -26,9 +46,6 @@
   ever gains one (test/offline_rules.sh). Nothing is sent anywhere; a self-test report leaves only when you send it.
 - Copies: a password copied is cleared from the clipboard after 30 seconds, kept off other devices (iPhone), marked
   sensitive (Android) or kept out of the clipboard history (KDE).
-- A forgotten master password, once a recovery code was made: the code (144 random bits and a check, 32 characters)
-  opens the vault alone and sets a new master password, and keeps working after. Guessing the code from the file costs
-  the same Argon2id work per guess as the password, over 2^144 codes.
 - A secret that leaked, once changed: a new master password or recovery code gives the vault a new key, so someone who
   holds the old secret and a file made before reads only that file, never what is saved after. A damaged vault never
   opens from an older backup with the old secret while a newer backup opens only with the new one, and another
@@ -43,8 +60,7 @@
 - An unattended terminal: the vault locks after 15 minutes without input (on a clock a change of the time does not
   move), and a new recovery code, a new master password or an export asks the master password first: in the terminal,
   the window, the session the apps and the extension use (a new code or an export without it is refused there), and
-  so in Android, the iPhone and the extension's own vault (the phones' screens for it are not yet tried on a real
-  device).
+  so in Android, the iPhone and the extension's own vault (tested on Android devices and in the iPhone simulator).
 - Guessing at the lock screen of a device whose files can't be copied off (a phone without root, its backups off):
   after 5 wrong master passwords or recovery codes in a row, each further try waits first, 30 s, doubling, at most 1
   hour, and the screen says when the next try may be. One rule in the C core (session.c) for the terminal, the window,
@@ -74,18 +90,23 @@
 
 ## It does not protect against
 
-- Swap on a system that writes it to disk unencrypted: vault keeps the open vault's memory out of swap (mlock) as far
-  as the system lets one program (RLIMIT_MEMLOCK, often 8 MiB; past that it is kept but not locked); the 256 MiB the
-  key derivation uses, and the contents passing through ordinary memory at each open, save and export, are wiped after
-  each use but not locked while in use. The cipher's and the key derivation's working values on the stack (a few KiB,
-  from the last block each computed) are left there until the stack is used again. Encrypted swap, or none, closes this.
+- Swap on a system that writes it to disk unencrypted: vault keeps the open vault's arena, temporary unsealed JSON,
+  serialization buffers, password normalization buffers, and ML-KEM decapsulation keys in page-locked memory (`mlock`,
+  `MADV_DONTDUMP`, `MADV_WIPEONFORK`) as far as the system allows (`RLIMIT_MEMLOCK`, often 8 MiB; past that it stays
+  marked `MADV_DONTDUMP` and `MADV_WIPEONFORK` and is wiped before unmapping). Argon2id's 256 MiB workspace is allocated
+  with `mmap` + `MADV_DONTDUMP` + `MADV_WIPEONFORK` and wiped before `munmap`, but is not `mlock`ed because it exceeds
+  typical `RLIMIT_MEMLOCK` limits. Small working buffers on the stack remain until overwritten. Encrypted swap, or none,
+  closes this completely.
 - A vault file someone else crafted, merged with its own password: its key settings may ask up to 4 GiB and 64 passes,
   a long wait on a small device. vault never writes beside such a file while reading it.
 - Two programs saving at once on a file system without locks (some network and FUSE mounts): each writes its own
   temporary file and merges what it finds, but a save landing between another's read and write can be lost there.
 - Malicious software on the device while the vault is open: whatever runs with your rights (a keylogger, a hostile
   browser extension, a compromised system) sees what you see and type.
-- A weak or reused master password: the file can be attacked offline. Argon2id slows guessing; it cannot stop it.
+- A weak or reused master password: the file can be attacked offline. Argon2id slows guessing; it cannot stop it. The
+  minimum above blocks short passwords, straight runs, and the top 10,000 leaked passwords (plus simple digit/symbol
+  suffix variants), but a longer phrase from a book or a password reused from another site can still pass it. Use the
+  built-in EFF 8-word generator or pair the password with a 256-bit keyfile.
 - A forgotten master password with no recovery code made: nothing can open the vault without it.
 - A recovery code someone else finds or photographs: it opens the vault as the master password does. Keep it on paper,
   apart from the devices. A new code stops the old one opening the vault and anything saved after, but backups and
@@ -139,5 +160,6 @@
   setting its date forward also ends a wait. So the waits guard a phone's screen, not a desktop or a file. A folder
   where PATH.wait can't be written (read-only media) gets no waits; a synced folder carries the count to the other
   devices that open the vault there.
-- The file's size: it says roughly how much the vault holds (the number and length of items), not what.
+- Coarse vault size: format 4 pads plaintext to multiples of 16 KiB inside the XChaCha20-Poly1305 seal, hiding exact
+  item counts and single edits, though a very large vault (hundreds of KiB) is still distinguishable from a small one.
 - Being forced to unlock it: out of scope. vault has no panic password; a wipe would remove only this device's copy.

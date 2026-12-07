@@ -13,6 +13,8 @@ typedef struct { ArenaChunk *head; size_t total; } Arena;
 void *arena_alloc(Arena *a, size_t size);   /* zeroed; NULL when memory runs out */
 char *arena_strndup(Arena *a, const char *s, size_t n);
 void arena_wipe(Arena *a);                  /* wipes and returns every chunk */
+void *secret_alloc(size_t size);            /* page-locked, non-dumpable, wipe-on-fork; zeroed */
+void secret_free(void *p, size_t size);     /* wipes, unlocks and unmaps */
 
 typedef enum { J_NULL, J_FALSE, J_TRUE, J_NUMBER, J_STRING, J_ARRAY, J_OBJECT } JsonType;
 typedef struct Json Json;
@@ -24,8 +26,9 @@ struct Json {
     Json *child, *last, *next;
 };
 
-/* Bytes that grow in place and are wiped whenever they move or are freed. */
-typedef struct { char *data; size_t size, room; bool failed; } Buf;
+/* Bytes that grow in place and are wiped whenever they move or are freed. Set secret=true for page-locked,
+   non-dumpable backing (used for plaintext vault JSON during seal()). */
+typedef struct { char *data; size_t size, room; bool failed, secret; } Buf;
 void buf_add(Buf *b, const void *data, size_t size);
 void buf_str(Buf *b, const char *s);
 void buf_free(Buf *b);

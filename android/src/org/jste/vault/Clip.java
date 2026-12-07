@@ -22,6 +22,8 @@ final class Clip {
     private Clip() {}
     private static final Handler later = new Handler(Looper.getMainLooper());
     static final int SECONDS = 30;   /* a chosen value: Bitwarden's default is 1 minute; the desktop vault uses 30 s */
+    private static String lastOurs;
+    private static long lastStamp;
 
     static void copy(Context c, String label, String text, boolean secret) {
         ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -34,13 +36,32 @@ final class Clip {
         }
         cm.setPrimaryClip(clip);
         later.removeCallbacksAndMessages(null);
-        if (!secret) return;
+        if (!secret) { lastOurs = null; lastStamp = 0; return; }
         long stamp = stamp(cm);
+        lastOurs = text;
+        lastStamp = stamp;
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
         if (am != null && Build.VERSION.SDK_INT >= 26 && stamp != 0)   // before Android 8 a clip has no time stamp
             am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + SECONDS * 1000L,
                                     alarm(c, stamp, PendingIntent.FLAG_UPDATE_CURRENT));
-        later.postDelayed(() -> { clear(cm, text, stamp); unalarm(c); }, SECONDS * 1000L);
+        later.postDelayed(() -> {
+            clear(cm, text, stamp);
+            unalarm(c);
+            if (lastStamp == stamp) { lastOurs = null; lastStamp = 0; }
+        }, SECONDS * 1000L);
+    }
+
+    /** Clears any sensitive copy we made right now (e.g. on vault lock), without touching anything copied since. */
+    static void clearNow(Context c) {
+        later.removeCallbacksAndMessages(null);
+        unalarm(c);
+        String ours = lastOurs;
+        long stamp = lastStamp;
+        lastOurs = null;
+        lastStamp = 0;
+        if (ours == null && stamp == 0) return;
+        ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) clear(cm, ours, stamp);
     }
 
     /** The time stamp Android gave the clip now on the clipboard (Android 8 and up; 0 where none can be read). */
@@ -92,6 +113,8 @@ final class Clip {
         } finally {
             later.removeCallbacksAndMessages(null);
             unalarm(c);
+            lastOurs = null;
+            lastStamp = 0;
             try { if (before != null) cm.setPrimaryClip(before); } catch (RuntimeException e) { /* nothing more to do */ }
         }
     }

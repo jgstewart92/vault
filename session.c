@@ -13,7 +13,7 @@
 
 static Vault v;
 static bool unlocked;
-static char path[4600];
+static char path[4600], keyfile_path[4600];
 static const char *program_version = "";
 static int64_t last;
 enum { IDLE_MINUTES = 15 };
@@ -38,7 +38,7 @@ void session_clocks(int64_t (*wall)(void), int64_t (*boot)(void))
     boot_clock = boot ? boot : boot_now;
 }
 
-/* ---- growing waits after wrong secrets (SPEC.md row 15) ----
+/* ---- growing waits after wrong secrets ----
    After FREE_TRIES wrong master passwords or recovery codes in a row, each further try waits first: FIRST_WAIT
    seconds, doubling, at most LONGEST_WAIT. The count and the clocks at the last wrong try are kept in PATH.wait, beside
    the vault and outside it: the file only says how long to wait, so a changed one can lengthen the wait, or (deleted,
@@ -114,16 +114,26 @@ static void wait_said(const Tries *t, int64_t left, char *out, size_t size)
     snprintf(out, size, "Wrong %ld times. Next try at %02d:%02d:%02d", t->wrong, tm.tm_hour, tm.tm_min, tm.tm_sec);
 }
 
-bool session_open(Vault *v, const char *vault_path, const char *password, size_t password_size, const char *code, char *error, size_t error_size)
+bool session_open_kf(Vault *v, const char *vault_path, const char *password, size_t password_size, const char *keyfile,
+                     const char *code, char *error, size_t error_size)
 {
     char file[4800];
     tries_file(vault_path, file, sizeof file);
     if (session_waiting(vault_path, error, error_size)) return false;   /* not tried: no key derived */
     Tries t = tries_read(file);
     int64_t left;
-    bool ok = code ? vault_open_code(v, vault_path, code, error, error_size) : vault_open(v, vault_path, password, password_size, error, error_size);
-    if (ok) { if (t.wrong) tries_write(file, &(Tries){0}); return true; }
-    if (strncmp(error, "Wrong ", 6)) return false;   /* no vault, a damaged one, no memory: not a wrong secret */
+    bool ok = code ? vault_open_code(v, vault_path, code, error, error_size)
+                   : vault_open_kf(v, vault_path, password, password_size, keyfile, error, error_size);
+    if (ok) {
+        if (t.wrong) tries_write(file, &(Tries){0});
+        char said[400];   /* opened with a master password a new one could not be: suggested at each unlock (row 16) */
+        if (!code && !vault_password_ok(password, password_size, true, said, sizeof said)) {
+            size_t n = strlen(v->note);
+            snprintf(v->note + n, sizeof v->note - n, "%s%s", n ? " " : "", said);
+        }
+        return true;
+    }
+    if (strncmp(error, "Wrong ", 6)) return false;   /* no vault, a damaged one, no memory, missing keyfile: not a wrong secret */
     t = tries_read(file);   /* another program's tries meanwhile count too */
     t = (Tries){t.wrong + 1, wall_clock(), boot_clock()};
     tries_write(file, &t);
@@ -134,6 +144,11 @@ bool session_open(Vault *v, const char *vault_path, const char *password, size_t
         wait_said(&t, left, error + n, error_size - n);
     }
     return false;
+}
+
+bool session_open(Vault *v, const char *vault_path, const char *password, size_t password_size, const char *code, char *error, size_t error_size)
+{
+    return session_open_kf(v, vault_path, password, password_size, NULL, code, error, error_size);
 }
 
 bool session_waiting(const char *vault_path, char *said, size_t size)
@@ -158,6 +173,12 @@ void session_start(const char *vault_path, const char *version)
     vault_real_path(vault_path, path, sizeof path);
     program_version = version;
     last = now_s();
+}
+
+void session_set_keyfile(const char *kf)
+{
+    if (kf && *kf) snprintf(keyfile_path, sizeof keyfile_path, "%s", kf);
+    else keyfile_path[0] = 0;
 }
 
 void session_lock(void)
@@ -285,6 +306,7 @@ static Json *put_item(const Json *in, const Json *msg, const char **problem)
     Json *it = id && *id ? by_id(id) : NULL;
     if (id && *id && !it) { *problem = "no such item"; return NULL; }
     if (it && (*problem = reprompt_problem(it, msg))) return NULL;
+    if (has_nul(json_get(json_get(in, "login"), "password"))) { *problem = NUL_SECRET; return NULL; }
     if (!it && !(it = vault_new_item(&v, (int)json_int(in, "type", ITEM_LOGIN), json_string(in, "name")))) { *problem = "out of memory"; return NULL; }
     for (const Json *m = in->child; m; m = m->next) {
         bool keep = !m->key;
@@ -292,7 +314,6 @@ static Json *put_item(const Json *in, const Json *msg, const char **problem)
         if (keep) continue;
         Json *copy = json_copy(a, m);
         if (!strcmp(m->key, "login") && copy && copy->type == J_OBJECT) {
-            if (has_nul(json_get(copy, "password"))) { *problem = NUL_SECRET; return NULL; }
             const char *wanted = json_string(copy, "password");
             char *fresh = wanted ? arena_strndup(a, wanted, strlen(wanted)) : NULL;
             Json *old = json_get(it, "login");
@@ -363,7 +384,11 @@ void session_request(const char *request, size_t length, int set, Buf *out)
         json_add(reply, "vault", text(&a, path), &a);
         json_add(reply, "exists", truth(&a, vault_present(path)), &a);
         json_add(reply, "version", text(&a, program_version), &a);
-        if (unlocked) json_add(reply, "hasCode", truth(&a, vault_has_code(&v)), &a);
+        if (unlocked) {
+            json_add(reply, "format", number(&a, v.format), &a);
+            json_add(reply, "hasCode", truth(&a, vault_has_code(&v)), &a);
+            json_add(reply, "hasKeyfile", truth(&a, vault_has_keyfile(&v)), &a);
+        }
     } else if (!strcmp(cmd, "selftest")) {   /* locked or not: of the vault only its header and backups are looked at */
         Json *result = NULL;   /* a folder of its own choosing: only the apps, never the browser extension */
         if (selftest_run(full ? json_string(msg, "dir") : NULL, path, (uint32_t)json_int(msg, "memory", 0), program_version,
@@ -379,15 +404,19 @@ void session_request(const char *request, size_t length, int set, Buf *out)
         const Json *z = json_get(msg, "zone");   /* seconds east of UTC, for the end of a wait */
         zone_given = z && z->type == J_NUMBER && labs(json_int(msg, "zone", 0)) <= 18 * 3600;
         zone = zone_given ? (long)json_int(msg, "zone", 0) : 0;
+        const char *req_kf = full && json_string(msg, "keyfile") && json_string(msg, "keyfile")[0] ? json_string(msg, "keyfile")
+                                                                                                   : keyfile_path[0] ? keyfile_path : NULL;
         if (kept && !unhex(kept, key, sizeof key)) problem = "not a vault key";
         else if (!kept && !code && !password) problem = "no password";
         else if (kept ? vault_open_key(&v, path, key, error, sizeof error)   /* fingerprint, Face ID: the platform's own lockouts */
-                 : session_open(&v, path, password, password_size, code, error, sizeof error)) {
+                 : session_open_kf(&v, path, password, password_size, req_kf, code, error, sizeof error)) {
             unlocked = true;
             if (kept) session_right(path);
             if (v.note[0]) json_add(reply, "note", text(&a, v.note), &a);
             if (v.by_code) json_add(reply, "byCode", truth(&a, true), &a);   /* a new master password is due */
+            json_add(reply, "format", number(&a, v.format), &a);
             json_add(reply, "hasCode", truth(&a, vault_has_code(&v)), &a);
+            json_add(reply, "hasKeyfile", truth(&a, vault_has_keyfile(&v)), &a);
         } else problem = error;
         if (code) wipe(cj->text, cj->length);
         wipe(key, sizeof key);
@@ -410,10 +439,21 @@ void session_request(const char *request, size_t length, int set, Buf *out)
             json_add(reply, "bits", number(&a, (long)bits), &a);
         } else problem = "no password could be made from these choices";
         wipe(made, sizeof made);
+    } else if (own && !strcmp(cmd, "suggest")) {   /* first setup's "Make one for me" (row 17): shown, never kept here */
+        char made[200], said[300];
+        double bits;
+        if (master_generate(json_bool(msg, "characters"), made, sizeof made, &bits, said, sizeof said)) {
+            json_add(reply, "password", json_new_string(&a, made), &a);
+            json_add(reply, "bits", number(&a, (long)bits), &a);
+            json_add(reply, "said", text(&a, said), &a);
+        } else problem = "no password could be made: the system gave no random bytes";
+        wipe(made, sizeof made);
     } else if (own && !strcmp(cmd, "create")) {
         session_lock();
+        const char *req_kf = full && json_string(msg, "keyfile") && json_string(msg, "keyfile")[0] ? json_string(msg, "keyfile")
+                                                                                                   : keyfile_path[0] ? keyfile_path : NULL;
         if (!password || !password_size) problem = "no password";
-        else if (vault_create(&v, path, password, password_size, error, sizeof error)) unlocked = true;
+        else if (vault_create_kf(&v, path, password, password_size, req_kf, 0, error, sizeof error)) unlocked = true;
         else problem = error;
     } else if (own && !strcmp(cmd, "copies")) {   /* locked or not: the record beside the vault, nothing inside it */
         char said[400];
@@ -425,6 +465,10 @@ void session_request(const char *request, size_t length, int set, Buf *out)
         if (!to) problem = "no dest";
         else if (vault_save_copy(path, to, note, sizeof note, error, sizeof error)) json_add(reply, "note", text(&a, note), &a);
         else problem = error;
+    } else if (full && !strcmp(cmd, "makekeyfile")) {
+        const char *to = json_string(msg, "path");
+        if (!to || !*to) problem = "no path";
+        else if (!vault_keyfile_make(to, error, sizeof error)) problem = error;
     } else if (full && !strcmp(cmd, "check")) {
         Buf report = {0};
         json_add(reply, "whole", truth(&a, vault_check(path, &report)), &a);
@@ -499,6 +543,10 @@ void session_request(const char *request, size_t length, int set, Buf *out)
             }
             if (!problem && !save(error, sizeof error)) problem = error;
         }
+    } else if (!strcmp(cmd, "audit")) {
+        Json *aud = NULL;
+        if (vault_audit(&v, &a, NULL, &aud) && aud) json_add(reply, "audit", aud, &a);
+        else problem = "audit failed";
     } else if (!own || (!full && strcmp(cmd, "passwd") && strcmp(cmd, "makecode") && strcmp(cmd, "keepcode") && strcmp(cmd, "copied") &&
                         strcmp(cmd, "checkcopy") && strcmp(cmd, "merge"))) problem = "unknown cmd";
     else if (!strcmp(cmd, "key") && v.by_code) problem = "set a new master password first: a key kept now would be the recovery code's";
@@ -546,10 +594,12 @@ void session_request(const char *request, size_t length, int set, Buf *out)
         json_add(reply, "right", truth(&a, m && m->type == J_STRING && vault_verify(&v, m->text, m->length)), &a);
     } else if (!strcmp(cmd, "passwd")) {
         const Json *m = json_get(msg, "master");   /* opened with the recovery code: that was the proof */
+        const Json *kfj = full ? json_get(msg, "keyfile") : NULL;
+        const char *new_kf = kfj ? (kfj->type == J_STRING && kfj->text[0] ? kfj->text : NULL) : (keyfile_path[0] ? keyfile_path : NULL);
         if (!v.by_code && (!m || m->type != J_STRING || !vault_verify(&v, m->text, m->length))) problem = "wrong master password";
         else if (!password || !password_size) problem = "no new password";
-        else if (!vault_change_password(&v, password, password_size, 0, error, sizeof error)) problem = error;
-        else if (error[0]) json_add(reply, "note", text(&a, error), &a);   /* the recovery code dropped, said */
+        else if (!vault_change_password_kf(&v, password, password_size, new_kf, 0, error, sizeof error)) problem = error;
+        else if (error[0]) json_add(reply, "note", text(&a, error), &a);   /* legacy format 2 recovery code dropped, said */
     } else if (!strcmp(cmd, "makecode")) {   /* a new recovery code for the app to show: in force only at "keepcode" */
         char made[VAULT_CODE_TEXT], sheet[VAULT_SHEET_TEXT];
         const Json *m = json_get(msg, "master");   /* the master password again: an unlocked vault left alone makes no code */

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Generated from palette.json (GUI 4.0.0) by tools/palette.py. Do not edit: run python3 tools/palette.py. -->
+<!-- Generated from palette.json (GUI 4.0.0) by tools/palette.c. Do not edit: run ./build/palette. -->
 <resources>
     <color name="background">#000000</color>
     <color name="recessed">#000000</color>

@@ -1,5 +1,7 @@
 #include "vault.h"
 #include "crypto.h"
+#include "crypto_pq.h"
+#include "common_passwords.h"
 #include "nfc.h"
 #include <dirent.h>
 #include <errno.h>
@@ -18,9 +20,11 @@
 #include <mach-o/dyld.h>
 #endif
 
-static const char MAGIC[8] = {'v', 'a', 'u', 'l', 't', 'v', '1', '\n'}, MAGIC2[8] = {'v', 'a', 'u', 'l', 't', 'v', '2', '\n'};
+static const char MAGIC[8] = {'v', 'a', 'u', 'l', 't', 'v', '1', '\n'}, MAGIC2[8] = {'v', 'a', 'u', 'l', 't', 'v', '2', '\n'},
+                  MAGIC4[8] = {'v', 'a', 'u', 'l', 't', 'v', '4', '\n'};
 enum { HEADER = 100, TRAILER = 32, BACKUPS_KEPT = 50, DAYS_KEPT = 100 };   /* backups kept: chosen counts */
-enum { HEADER2 = 60, SLOT = 120, SLOTS_MAX = 8 };   /* format 2: the header before its slots, a slot, the most slots */
+enum { HEADER2 = 60, SLOT = 120, SLOTS_MAX = 8 };   /* format 2/4: the header before its slots, format 2's fixed slot, max slots */
+enum { SLOT4_HDR = 8, SLOT4_PASS_BODY = 116, SLOT4_PQ_BODY = 3236, SLOT4_BODY_MAX = 4096 };   /* format 4 variable-length slots */
 
 static void say(char *error, size_t size, const char *format, const char *a, const char *b)
 {
@@ -126,16 +130,17 @@ static bool write_whole(const char *path, const uint8_t *data, size_t size, char
 
 /* ---- the format ---- */
 
-/* A way in: format 1's one key (its header's settings), or a format 2 key slot. */
+/* A way in: format 1's one key, a format 2 fixed 120-byte slot, or a format 4 variable-length slot. */
 typedef struct {
-    uint32_t kind, memory_kib, passes, lanes;   /* kind 1 the master password, 2 a recovery code */
+    uint32_t kind, memory_kib, passes, lanes;   /* 1 password, 2 legacy code, 3 PQ ML-KEM code, 4 password+keyfile */
     uint8_t salt[16], check[16];
-    const uint8_t *bytes;                       /* format 2: the slot as written */
+    const uint8_t *bytes;                       /* start of the slot in the file */
+    uint32_t body_len;                          /* format 4: body bytes after 8-byte (kind, len) header */
 } Slot;
 
 typedef struct {
     int format;
-    uint32_t memory_kib, passes, lanes;   /* format 1's settings, or format 2's master password slot's */
+    uint32_t memory_kib, passes, lanes;   /* format 1's settings, or format 2/4's master password slot's */
     uint8_t salt[16], check[16], nonce[24];
     uint64_t generation, sealed_size;
     int64_t saved;
@@ -149,8 +154,10 @@ static bool settings_ok(uint32_t m, uint32_t t, uint32_t l) { return l >= 1 && l
 
 static const Slot *slot_with(const Parsed *p, const uint8_t salt[16])   /* the way in keyed with that salt */
 {
-    for (uint32_t i = 0; i < p->slots; i++)
-        if ((p->slot[i].kind == 1 || p->slot[i].kind == 2) && !memcmp(p->slot[i].salt, salt, 16)) return &p->slot[i];
+    for (uint32_t i = 0; i < p->slots; i++) {
+        uint32_t k = p->slot[i].kind;
+        if ((k == 1 || k == 2 || k == 3 || k == 4) && !memcmp(p->slot[i].salt, salt, 16)) return &p->slot[i];
+    }
     return NULL;
 }
 
@@ -160,11 +167,22 @@ static const Slot *slot_kind(const Parsed *p, uint32_t kind)
     return NULL;
 }
 
+static const Slot *slot_master(const Parsed *p)
+{
+    for (uint32_t i = 0; i < p->slots; i++) if (p->slot[i].kind == 1 || p->slot[i].kind == 4) return &p->slot[i];
+    return NULL;
+}
+
+static const Slot *slot_recovery(const Parsed *p)
+{
+    return p->format == 4 ? slot_kind(p, 3) : slot_kind(p, 2);
+}
+
 static const char ANOTHER_FORMAT[] = "it is written in another format";
 static bool other_format(const uint8_t *data, size_t size);
 
-/* "vaultv" and one other digit where format 1 or 2 has its number, and the checksum at the end fits with that digit
-   read as 1 or 2: our own file with byte 6 changed (damage), not another format. */
+/* "vaultv" and one other digit where format 1, 2 or 4 has its number, and the checksum at the end fits with that digit
+   read as 1, 2 or 4: our own file with byte 6 changed (damage), not another format. */
 static bool ours_flipped(const uint8_t *data, size_t size)
 {
     if (size < 8 + TRAILER || data[7] != '\n') return false;
@@ -172,13 +190,74 @@ static bool ours_flipped(const uint8_t *data, size_t size)
     if (!copy) return false;
     memcpy(copy, data, size);
     bool fits = false;
-    for (char d = '1'; d <= '2' && !fits; d++) {
-        copy[6] = (uint8_t)d;
+    static const char fmts[] = {'1', '2', '4'};
+    for (size_t i = 0; i < sizeof fmts && !fits; i++) {
+        copy[6] = (uint8_t)fmts[i];
         sha256(copy, size - TRAILER, digest);
         fits = !memcmp(digest, data + size - TRAILER, 32);
     }
     free(copy);
     return fits;
+}
+
+static const char *parse4(const uint8_t *data, size_t size, Parsed *p)
+{
+    if (size < HEADER2 + SLOT4_HDR + SLOT4_PASS_BODY + 16 + TRAILER) return "it is too short to be a vault";
+    p->format = 4;
+    const uint32_t s = get32(data + 56);
+    p->sealed_size = get64(data + 48);
+    size_t off = HEADER2;
+    bool walk_ok = s >= 1 && s <= SLOTS_MAX;
+    for (uint32_t i = 0; walk_ok && i < s; i++) {
+        if (size - TRAILER < off || size - TRAILER - off < SLOT4_HDR) { walk_ok = false; break; }
+        uint32_t blen = get32(data + off + 4);
+        if (blen > SLOT4_BODY_MAX || size - TRAILER - off - SLOT4_HDR < blen) { walk_ok = false; break; }
+        off += SLOT4_HDR + (size_t)blen;
+    }
+    if (walk_ok && (p->sealed_size < 16 || size - TRAILER < off || p->sealed_size != size - TRAILER - off))
+        return "it is cut short or has extra bytes";
+    uint8_t digest[32];
+    sha256(data, size - TRAILER, digest);
+    if (memcmp(digest, data + size - TRAILER, 32)) return "its bytes have changed since it was written (checksum)";
+    if (!walk_ok) return "its key settings are out of range";
+    p->generation = get64(data + 8);
+    p->saved = (int64_t)get64(data + 16);
+    memcpy(p->nonce, data + 24, 24);
+    p->slots = s;
+    const Slot *password = NULL;
+    off = HEADER2;
+    for (uint32_t i = 0; i < s; i++) {
+        const uint8_t *hdr = data + off;
+        const uint8_t *b = hdr + SLOT4_HDR;
+        Slot *x = &p->slot[i];
+        x->kind = get32(hdr);
+        x->body_len = get32(hdr + 4);
+        x->bytes = hdr;
+        off += SLOT4_HDR + (size_t)x->body_len;
+        if (x->kind == 1 || x->kind == 4) {
+            if (x->body_len != SLOT4_PASS_BODY) return "its key settings are out of range";
+            x->memory_kib = get32(b); x->passes = get32(b + 4); x->lanes = get32(b + 8);
+            memcpy(x->salt, b + 12, 16); memcpy(x->check, b + 28, 16);
+            if (!settings_ok(x->memory_kib, x->passes, x->lanes)) return "its key settings are out of range";
+            if (!password) password = x;
+        } else if (x->kind == 3) {
+            if (x->body_len != SLOT4_PQ_BODY) return "its key settings are out of range";
+            x->memory_kib = get32(b); x->passes = get32(b + 4); x->lanes = get32(b + 8);
+            memcpy(x->salt, b + 12, 16);
+            if (!settings_ok(x->memory_kib, x->passes, x->lanes) || !mlkem1024_ek_check(b + 28, MLKEM1024_EK))
+                return "its key settings are out of range";
+            uint8_t h[32];
+            sha3_256(b + 28, MLKEM1024_EK, h);
+            memcpy(x->check, h, 16);
+        }
+    }
+    if (!password) return "its key settings are out of range";
+    p->memory_kib = password->memory_kib; p->passes = password->passes; p->lanes = password->lanes;
+    memcpy(p->salt, password->salt, 16); memcpy(p->check, password->check, 16);
+    p->header = data;
+    p->header_size = off;
+    p->sealed = data + off;
+    return NULL;
 }
 
 static const char *parse2(const uint8_t *data, size_t size, Parsed *p)
@@ -220,6 +299,7 @@ static const char *parse2(const uint8_t *data, size_t size, Parsed *p)
 static const char *parse(const uint8_t *data, size_t size, Parsed *p)
 {
     *p = (Parsed){.format = 1};
+    if (size >= 8 && !memcmp(data, MAGIC4, 8)) return parse4(data, size, p);
     if (size >= 8 && !memcmp(data, MAGIC2, 8)) return parse2(data, size, p);
     if (other_format(data, size))   /* at any length: refused as it is, never repaired, unless it is ours with a byte changed */
         return ours_flipped(data, size) ? "its bytes have changed since it was written (checksum)" : ANOTHER_FORMAT;
@@ -246,13 +326,13 @@ static const char *parse(const uint8_t *data, size_t size, Parsed *p)
 }
 
 /* A vault file of another format: "vaultv", the format's number in ASCII digits (any number of them), a line feed, the
-   digits other than exactly "1" or "2" (vaultv3, vaultv10, vaultv01). Other first bytes are damage. */
+   digits other than exactly "1", "2" or "4" (vaultv3, vaultv10, vaultv01). Other first bytes are damage. */
 static bool other_format(const uint8_t *data, size_t size)
 {
     if (!data || size < 8 || memcmp(data, "vaultv", 6)) return false;
     size_t i = 6;
     while (i < size && data[i] >= '0' && data[i] <= '9') i++;
-    return i > 6 && i < size && data[i] == '\n' && !(i == 7 && (data[6] == '1' || data[6] == '2'));
+    return i > 6 && i < size && data[i] == '\n' && !(i == 7 && (data[6] == '1' || data[6] == '2' || data[6] == '4'));
 }
 
 /* What a reader refuses as it is, never repairing it from a backup or writing over it: a newer format, key settings out
@@ -262,7 +342,7 @@ static const char *not_ours(const char *why)
 {
     if (!why) return NULL;
     if (!strcmp(why, ANOTHER_FORMAT))
-        return "it is written in a format this program does not read (it reads formats 1 and 2; a later vault may read it)";
+        return "it is written in a format this program does not read (it reads formats 1, 2 and 4; a later vault may read it)";
     if (!strcmp(why, "its key settings are out of range")) return "its key settings are out of range for this program";
     if (!strcmp(why, "its contents are not a vault document")) return "it opens with this password, but what it holds is not a vault document this program reads";
     return NULL;
@@ -271,7 +351,9 @@ static const char *not_ours(const char *why)
 static bool derive(VaultKeys *k, const char *password, size_t password_size)
 {
     uint8_t master[32];
-    if (!argon2id(password, password_size, k->salt, 16, NULL, 0, NULL, 0, k->memory_kib, k->passes, k->lanes, master, 32))
+    const void *sec = k->has_keyfile ? k->keyfile : NULL;
+    size_t sec_size = k->has_keyfile ? 32 : 0;
+    if (!argon2id(password, password_size, k->salt, 16, sec, sec_size, NULL, 0, k->memory_kib, k->passes, k->lanes, master, 32))
         return false;
     memcpy(k->master, master, 32);
     blake2b(k->enc, 32, master, 32, "vault encrypt", 13);
@@ -280,10 +362,67 @@ static bool derive(VaultKeys *k, const char *password, size_t password_size)
     return true;
 }
 
+bool vault_keyfile_make(const char *path, char *error, size_t error_size)
+{
+    if (!path || !*path) { say(error, error_size, "Choose a path for the keyfile%s%s", NULL, NULL); return false; }
+    uint8_t raw[32];
+    if (!random_bytes(raw, sizeof raw)) { say(error, error_size, "The system gave no random bytes%s%s", NULL, NULL); return false; }
+    vault_make_parent(path);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        wipe(raw, sizeof raw);
+        say(error, error_size, errno == EEXIST ? "%s already exists: refusing to overwrite a keyfile%s" : "Could not write %s: %s",
+            path, errno == EEXIST ? NULL : strerror(errno));
+        return false;
+    }
+    size_t done = 0;
+    while (done < sizeof raw) {
+        ssize_t n = write(fd, raw + done, sizeof raw - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        done += (size_t)n;
+    }
+    bool ok = done == sizeof raw && flush(fd);
+    int saved_errno = errno;
+    if (close(fd)) ok = false;
+    wipe(raw, sizeof raw);
+    if (!ok) { unlink(path); say(error, error_size, "Could not write %s: %s", path, strerror(saved_errno ? saved_errno : EIO)); return false; }
+    if (!flush_folder(path)) { say(error, error_size, "Could not flush the folder of %s: %s", path, strerror(errno)); return false; }
+    return true;
+}
+
+bool vault_keyfile_hash(const char *path, uint8_t out[32], char *error, size_t error_size)
+{
+    if (!path || !*path) { say(error, error_size, "No keyfile path given%s%s", NULL, NULL); return false; }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { say(error, error_size, "Could not open keyfile %s: %s", path, strerror(errno)); return false; }
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size <= 0 || st.st_size > (16l << 20)) {
+        close(fd);
+        say(error, error_size, st.st_size <= 0 ? "Keyfile %s is empty%s" : "Keyfile %s is larger than 16 MiB%s", path, NULL);
+        return false;
+    }
+    size_t n = (size_t)st.st_size;
+    uint8_t *buf = secret_alloc(n);
+    if (!buf) { close(fd); say(error, error_size, "Out of memory reading keyfile%s%s", NULL, NULL); return false; }
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, buf + got, n - got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    if (got != n) { secret_free(buf, n); say(error, error_size, "Could not read keyfile %s%s", path, NULL); return false; }
+    blake2b(out, 32, "vault keyfile", 13, buf, n);
+    secret_free(buf, n);
+    return true;
+}
+
 /* The forms of a typed password a vault may have been keyed with, most likely first: its NFC (every vault since 0.4.0:
    the same password from any keyboard is one key), the bytes as typed (0.1.0 to 0.3.6), and its NFD (0.3.x on a
    keyboard that sends letters decomposed, typed now on one that composes them). Only distinct forms; a password that is
-   not UTF-8 has one, its bytes. Each form is room bytes, wiped and freed by forms_free. 0: out of memory. */
+   not UTF-8 has one, its bytes. Each form is room bytes in locked memory, wiped and freed by forms_free. 0: OOM. */
 typedef struct { char *text[3]; size_t length[3], room; int count; } Forms;
 static bool add_form(Forms *f, char *text, size_t n)
 {
@@ -294,19 +433,19 @@ static bool add_form(Forms *f, char *text, size_t n)
 }
 static void forms_free(Forms *f)
 {
-    for (int i = 0; i < f->count; i++) { wipe(f->text[i], f->room); free(f->text[i]); }
+    for (int i = 0; i < f->count; i++) secret_free(f->text[i], f->room);
     *f = (Forms){0};
 }
 static int password_forms(const char *password, size_t size, Forms *f)
 {
     *f = (Forms){.room = 3 * size + 4};
-    char *c = malloc(f->room), *t = malloc(f->room), *d = malloc(f->room);
+    char *c = secret_alloc(f->room), *t = secret_alloc(f->room), *d = secret_alloc(f->room);
     size_t n;
-    if (!c || !t || !d) { free(c); free(t); free(d); return 0; }
-    if (!nfc(password, size, c, &n) || !add_form(f, c, n)) { wipe(c, f->room); free(c); }
+    if (!c || !t || !d) { secret_free(c, f->room); secret_free(t, f->room); secret_free(d, f->room); return 0; }
+    if (!nfc(password, size, c, &n) || !add_form(f, c, n)) secret_free(c, f->room);
     memcpy(t, password, size);
-    if (!add_form(f, t, size)) { wipe(t, f->room); free(t); }
-    if (!nfd(password, size, d, &n) || !add_form(f, d, n)) { wipe(d, f->room); free(d); }
+    if (!add_form(f, t, size)) secret_free(t, f->room);
+    if (!nfd(password, size, d, &n) || !add_form(f, d, n)) secret_free(d, f->room);
     return f->count;
 }
 
@@ -322,16 +461,46 @@ static const char *reads_back(const Buf *plain)
     return ok ? NULL : "what it holds would not read back as a vault document (an item nested deeper than a reader goes)";
 }
 
-/* The sealed file for this document: NULL, else why it was not made. */
+/* The sealed file for this document: NULL, else why it was not made. Plaintext JSON is built in locked,
+   non-dumpable memory; Format 4 pads it with trailing spaces to multiples of VAULT_PAD_STEP (16 KiB). */
 static const char *seal(const Vault *v, uint64_t generation, uint8_t **out, size_t *out_size)
 {
-    Buf plain = {0};
+    Buf plain = {.secret = true};
     json_write(v->doc, &plain, 0);
     if (plain.failed) { buf_free(&plain); return "out of memory"; }
     const char *unread = reads_back(&plain);
     if (unread) { buf_free(&plain); return unread; }
+    if (v->format == 4) {
+        size_t padded = ((plain.size + VAULT_PAD_STEP - 1) / VAULT_PAD_STEP) * VAULT_PAD_STEP;
+        if (padded < VAULT_PAD_STEP) padded = VAULT_PAD_STEP;
+        static const char spaces[257] =
+            "                                                                "
+            "                                                                "
+            "                                                                "
+            "                                                                ";
+        while (!plain.failed && plain.size < padded) {
+            size_t k = padded - plain.size > 256 ? 256 : padded - plain.size;
+            buf_add(&plain, spaces, k);
+        }
+        if (plain.failed) { buf_free(&plain); return "out of memory"; }
+        const size_t head = HEADER2 + v->slots_bytes, size = head + plain.size + 16 + TRAILER;
+        uint8_t *data = malloc(size);
+        if (!data) { buf_free(&plain); return "out of memory"; }
+        memcpy(data, MAGIC4, 8);
+        put64(data + 8, generation); put64(data + 16, (uint64_t)time(NULL));
+        if (!random_bytes(data + 24, 24)) { free(data); buf_free(&plain); return "the system gave no random bytes"; }
+        put64(data + 48, plain.size + 16);
+        put32(data + 56, v->slot_count);
+        if (v->slots_bytes) memcpy(data + HEADER2, v->slots_raw, v->slots_bytes);
+        xchacha20poly1305_seal(v->keys->enc, data + 24, data, head, plain.data, plain.size, data + head);
+        sha256(data, size - TRAILER, data + size - TRAILER);
+        buf_free(&plain);
+        *out = data;
+        *out_size = size;
+        return NULL;
+    }
     if (v->format == 2) {
-        const size_t head = HEADER2 + (size_t)SLOT * v->slot_count, size = head + plain.size + 16 + TRAILER;
+        const size_t head = HEADER2 + v->slots_bytes, size = head + plain.size + 16 + TRAILER;
         uint8_t *data = malloc(size);
         if (!data) { buf_free(&plain); return "out of memory"; }
         memcpy(data, MAGIC2, 8);
@@ -339,7 +508,7 @@ static const char *seal(const Vault *v, uint64_t generation, uint8_t **out, size
         if (!random_bytes(data + 24, 24)) { free(data); buf_free(&plain); return "the system gave no random bytes"; }
         put64(data + 48, plain.size + 16);
         put32(data + 56, v->slot_count);
-        memcpy(data + HEADER2, v->slots, (size_t)SLOT * v->slot_count);
+        if (v->slots_bytes) memcpy(data + HEADER2, v->slots_raw, v->slots_bytes);
         xchacha20poly1305_seal(v->keys->enc, data + 24, data, head, plain.data, plain.size, data + head);
         sha256(data, size - TRAILER, data + size - TRAILER);
         buf_free(&plain);
@@ -364,7 +533,6 @@ static const char *seal(const Vault *v, uint64_t generation, uint8_t **out, size
     return NULL;
 }
 
-/* Opens one file's contents with keys already derived for its salt and settings: the document, else NULL and why. */
 /* A format 2 slot's data key, unwrapped with the slot's master; false when its tag does not verify. */
 static bool unwrap(const uint8_t *header, const uint8_t *slot, const uint8_t master[32], uint8_t data[32])
 {
@@ -377,21 +545,57 @@ static bool unwrap(const uint8_t *header, const uint8_t *slot, const uint8_t mas
     return ok;
 }
 
+/* A format 4 master slot (kind 1 or 4): 8-byte header + 116-byte body. */
+static bool unwrap4_pass(const uint8_t *header, const uint8_t *slot, const uint8_t master[32], uint8_t data[32])
+{
+    uint8_t wrap[32], ad[8 + SLOT4_HDR + 68];
+    blake2b(wrap, 32, master, 32, "vault wrap", 10);
+    memcpy(ad, header, 8);
+    memcpy(ad + 8, slot, SLOT4_HDR + 68);
+    bool ok = xchacha20poly1305_open(wrap, slot + SLOT4_HDR + 44, ad, sizeof ad, slot + SLOT4_HDR + 68, 48, data);
+    wipe(wrap, sizeof wrap);
+    return ok;
+}
+
+/* A format 4 PQ recovery slot (kind 3): decapsulates ML-KEM-1024 ciphertext with dk to unwrap data[32]. */
+static bool unwrap4_pq(const uint8_t *header, const uint8_t *slot, const uint8_t dk[MLKEM1024_DK], uint8_t data[32])
+{
+    const uint8_t *b = slot + SLOT4_HDR;
+    uint8_t ss[MLKEM1024_SS], wrap[32];
+    if (!mlkem1024_decaps(dk, MLKEM1024_DK, b + 28 + MLKEM1024_EK, MLKEM1024_CT, ss)) return false;
+    blake2b(wrap, 32, ss, sizeof ss, "vault pqwrap", 12);
+    wipe(ss, sizeof ss);
+    uint8_t ad[8 + SLOT4_HDR + 28 + MLKEM1024_EK + MLKEM1024_CT + 24];
+    memcpy(ad, header, 8);
+    memcpy(ad + 8, slot, SLOT4_HDR + 28 + MLKEM1024_EK + MLKEM1024_CT + 24);
+    bool ok = xchacha20poly1305_open(wrap, b + 28 + MLKEM1024_EK + MLKEM1024_CT, ad, sizeof ad,
+                                     b + 28 + MLKEM1024_EK + MLKEM1024_CT + 24, 48, data);
+    wipe(wrap, sizeof wrap);
+    return ok;
+}
+
 /* Opens one file's contents with keys derived for one of its ways in: the document, else NULL and why. k is not
-   changed; data: the file's data key (format 2), when wanted. */
+   changed; data: the file's data key (format 2/4), when wanted. Plaintext JSON stays in locked memory. */
 static Json *unseal(const Parsed *p, const VaultKeys *k, Arena *a, const char **why, uint8_t *data)
 {
     const Slot *s = slot_with(p, k->salt);
     if (!s || !equal_secret(s->check, k->check, 16)) { *why = "wrong"; return NULL; }
     uint8_t enc[32], key[32];
-    if (p->format == 2) {
+    if (p->format == 4) {
+        bool ok = s->kind == 3 ? (k->pq_dk && unwrap4_pq(p->header, s->bytes, k->pq_dk, key))
+                               : unwrap4_pass(p->header, s->bytes, k->master, key);
+        if (!ok) { *why = "its sealed contents do not open (damaged)"; return NULL; }
+        blake2b(enc, 32, key, 32, "vault encrypt", 13);
+        if (data) memcpy(data, key, 32);
+        wipe(key, sizeof key);
+    } else if (p->format == 2) {
         if (!unwrap(p->header, s->bytes, k->master, key)) { *why = "its sealed contents do not open (damaged)"; return NULL; }
         blake2b(enc, 32, key, 32, "vault encrypt", 13);
         if (data) memcpy(data, key, 32);
         wipe(key, sizeof key);
     } else blake2b(enc, 32, k->master, 32, "vault encrypt", 13);
     size_t plain_size = p->sealed_size - 16;
-    char *plain = malloc(plain_size + 1);
+    char *plain = secret_alloc(plain_size + 1);
     if (!plain) { wipe(enc, sizeof enc); *why = "out of memory"; return NULL; }
     Json *doc = NULL;
     bool opened = xchacha20poly1305_open(enc, p->nonce, p->header, p->header_size, p->sealed, p->sealed_size, (uint8_t *)plain);
@@ -403,8 +607,7 @@ static Json *unseal(const Parsed *p, const VaultKeys *k, Arena *a, const char **
         doc = json_parse(a, plain, plain_size, error, sizeof error);
         if (!doc || doc->type != J_OBJECT) { doc = NULL; *why = "its contents are not a vault document"; }
     }
-    wipe(plain, plain_size);
-    free(plain);
+    secret_free(plain, plain_size + 1);
     return doc;
 }
 
@@ -674,7 +877,406 @@ static Json *new_document(Arena *a)
     return doc;
 }
 
-static bool new_keys(Vault *v, const char *password, size_t password_size, uint32_t memory_kib, char *error, size_t error_size)
+/* One step of a straight run: kind 0 the same character, 1 and 2 the next or the one before in Unicode's order, 3 and
+   4 the next or the one before on a keyboard row (US layout: the digits, then the three letter rows). Case ignored. */
+static bool run_step(uint32_t a, uint32_t b, int kind)
+{
+    static const char *const rows[] = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"};
+    if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
+    if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+    if (kind == 0) return a == b;
+    if (kind == 1) return b == a + 1;
+    if (kind == 2) return a == b + 1;
+    for (size_t r = 0; r < sizeof rows / sizeof *rows; r++) {
+        const char *pa = a && a < 128 ? strchr(rows[r], (int)a) : NULL, *pb = b && b < 128 ? strchr(rows[r], (int)b) : NULL;
+        if (pa && pb) return pb - pa == (kind == 3 ? 1 : -1);
+    }
+    return false;
+}
+
+static bool common_lookup(const char *s, size_t n)
+{
+    uint32_t lo = 0, hi = COMMON_PW_COUNT;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        const char *w = common_pw_at(mid);
+        int cmp = strncmp(s, w, n);
+        if (cmp == 0) cmp = w[n] == 0 ? 0 : -1;
+        if (cmp == 0) return true;
+        if (cmp < 0) hi = mid; else lo = mid + 1;
+    }
+    return false;
+}
+
+static bool is_affix(char ch)
+{
+    return (ch >= '0' && ch <= '9') || (ch >= '!' && ch <= '/') || (ch >= ':' && ch <= '@') ||
+           (ch >= '[' && ch <= '`') || (ch >= '{' && ch <= '~');
+}
+
+/* True when an ASCII password matches the embedded top-10k common-password list directly (case-folded), or is a
+   common password (>= 5 chars) wrapped in at most 6 leading/trailing digits or punctuation (e.g. "password1234!"). */
+static bool is_common_password(const uint32_t *c, size_t count)
+{
+    if (count == 0 || count > 128) return false;
+    char low[129];
+    for (size_t i = 0; i < count; i++) {
+        if (c[i] == 0 || c[i] >= 128) { wipe(low, sizeof low); return false; }
+        uint32_t ch = c[i];
+        if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        low[i] = (char)ch;
+    }
+    low[count] = 0;
+    bool hit = common_lookup(low, count);
+    if (!hit) {
+        size_t a = 0, b = count;
+        while (a < b && is_affix(low[a])) a++;
+        while (b > a && is_affix(low[b - 1])) b--;
+        size_t base = b - a, stripped = count - base;
+        if (base >= 5 && stripped > 0 && stripped <= 6) hit = common_lookup(low + a, base);
+    }
+    wipe(low, sizeof low);
+    return hit;
+}
+
+bool vault_password_ok(const char *password, size_t password_size, bool opened, char *said, size_t said_size)
+{
+    /* its characters: those of its NFC, the key's form (a password that is not UTF-8 is keyed as bytes: one each) */
+    const size_t room = 3 * password_size + 4;
+    char *form = secret_alloc(room);
+    uint32_t *c = secret_alloc(room * sizeof *c);   /* NFC's characters are at most its bytes, at most room */
+    bool *in_run = secret_alloc(room);
+    size_t n = 0, count = 0, marked = 0;
+    if (!form || !c || !in_run) {
+        secret_free(form, room); secret_free(c, room * sizeof *c); secret_free(in_run, room);
+        snprintf(said, said_size, "Out of memory");
+        return false;
+    }
+    if (nfc(password, password_size, form, &n))
+        for (size_t i = 0, k; i < n && (k = utf8_get((const unsigned char *)form, n, i, &c[count])); i += k) count++;
+    else
+        for (; count < password_size; count++) c[count] = (unsigned char)password[count];
+    /* most of it (more than half its characters) in stretches of 3 or more of one kind of step */
+    for (int kind = 0; kind < 5; kind++)
+        for (size_t start = 0, j = 1; j <= count; j++)
+            if (j == count || !run_step(c[j - 1], c[j], kind)) {
+                if (j - start >= 3) for (size_t i = start; i < j; i++) in_run[i] = true;
+                start = j;
+            }
+    for (size_t i = 0; i < count; i++) marked += in_run[i];
+    bool common = count >= VAULT_PASSWORD_LEAST && 2 * marked <= count && is_common_password(c, count);
+    secret_free(form, room);
+    secret_free(c, room * sizeof *c);
+    secret_free(in_run, room);
+    const char *start = "4 random words or 12 random characters are a good start";
+    if (count < VAULT_PASSWORD_LEAST) {
+        if (opened)
+            snprintf(said, said_size, "This master password has %zu characters, fewer than the %d a new one needs. It still opens "
+                     "the vault; a longer one makes a copied vault file far harder to guess: %s.", count, VAULT_PASSWORD_LEAST, start);
+        else
+            snprintf(said, said_size, "A master password needs at least %d characters (this one has %zu): %s",
+                     VAULT_PASSWORD_LEAST, count, start);
+        return false;
+    }
+    if (2 * marked > count) {
+        if (opened)
+            snprintf(said, said_size, "This master password is mostly one character repeated or a straight run (aaaa, abcd, "
+                     "4321, qwerty), which a new one may not be. It still opens the vault; another makes a copied vault file far "
+                     "harder to guess: %s.", start);
+        else
+            snprintf(said, said_size, "A master password may not be mostly one character repeated or a straight run (aaaa, abcd, "
+                     "4321, qwerty): %s", start);
+        return false;
+    }
+    if (common) {
+        if (opened)
+            snprintf(said, said_size, "This master password is a common leaked password (or based on one), which a new one may "
+                     "not be. It still opens the vault; another makes a copied vault file far harder to guess: %s.", start);
+        else
+            snprintf(said, said_size, "A master password may not be a common leaked password (or based on one): %s", start);
+        return false;
+    }
+    if (said_size) said[0] = 0;
+    return true;
+}
+
+unsigned vault_password_flags(const char *password, size_t password_size)
+{
+    if (!password || !password_size) return VAULT_HEALTH_SHORT;
+    const size_t room = 3 * password_size + 4;
+    char *form = secret_alloc(room);
+    uint32_t *c = secret_alloc(room * sizeof *c);
+    bool *in_run = secret_alloc(room);
+    size_t n = 0, count = 0, marked = 0;
+    if (!form || !c || !in_run) {
+        secret_free(form, room); secret_free(c, room * sizeof *c); secret_free(in_run, room);
+        return VAULT_HEALTH_SHORT;
+    }
+    if (nfc(password, password_size, form, &n))
+        for (size_t i = 0, k; i < n && (k = utf8_get((const unsigned char *)form, n, i, &c[count])); i += k) count++;
+    else
+        for (; count < password_size; count++) c[count] = (unsigned char)password[count];
+    for (int kind = 0; kind < 5; kind++)
+        for (size_t start = 0, j = 1; j <= count; j++)
+            if (j == count || !run_step(c[j - 1], c[j], kind)) {
+                if (j - start >= 3) for (size_t i = start; i < j; i++) in_run[i] = true;
+                start = j;
+            }
+    for (size_t i = 0; i < count; i++) marked += in_run[i];
+    unsigned flags = VAULT_HEALTH_OK;
+    if (count < VAULT_PASSWORD_LEAST) flags |= VAULT_HEALTH_SHORT;
+    if (count > 0 && 2 * marked > count) flags |= VAULT_HEALTH_RUN;
+    if (is_common_password(c, count)) flags |= VAULT_HEALTH_LEAKED;
+    secret_free(form, room);
+    secret_free(c, room * sizeof *c);
+    secret_free(in_run, room);
+    return flags;
+}
+
+typedef struct {
+    const Json *item;
+    unsigned flags;
+    size_t group_size;
+    size_t group_id;
+} AuditItem;
+
+typedef struct {
+    uint8_t digest[32];
+    size_t orig;
+} AuditDigest;
+
+static int cmp_audit_digest(const void *a, const void *b)
+{
+    const AuditDigest *x = a, *y = b;
+    int d = memcmp(x->digest, y->digest, sizeof x->digest);
+    if (d != 0) return d;
+    return x->orig < y->orig ? -1 : (x->orig > y->orig ? 1 : 0);
+}
+
+static Json *audit_num(Arena *a, size_t v)
+{
+    char s[32];
+    snprintf(s, sizeof s, "%zu", v);
+    Json *n = json_new(a, J_NUMBER);
+    if (n) { n->text = arena_strndup(a, s, strlen(s)); n->length = strlen(s); }
+    return n;
+}
+
+bool vault_audit(Vault *v, Arena *a, VaultAuditSummary *summary, Json **out_json)
+{
+    VaultAuditSummary sum = {0};
+    if (summary) *summary = sum;
+    if (out_json) *out_json = NULL;
+    if (!v || !v->doc) return false;
+    Json *items = vault_items(v);
+    size_t n = 0;
+    for (const Json *it = items ? items->child : NULL; it; it = it->next) {
+        if (it->type != J_OBJECT || json_int(it, "type", 0) != ITEM_LOGIN) continue;
+        const char *del = json_string(it, "deletedDate");
+        if (del && *del) continue;
+        const Json *login = json_get(it, "login");
+        const Json *pw = login ? json_get(login, "password") : NULL;
+        if (!pw || pw->type != J_STRING || pw->length == 0) continue;
+        n++;
+    }
+    uint8_t key[32];
+    if (!random_bytes(key, sizeof key)) return false;
+    AuditItem *list = n ? secret_alloc(n * sizeof *list) : NULL;
+    AuditDigest *dig = n ? secret_alloc(n * sizeof *dig) : NULL;
+    if (n && (!list || !dig)) {
+        wipe(key, sizeof key);
+        secret_free(list, n * sizeof *list);
+        secret_free(dig, n * sizeof *dig);
+        return false;
+    }
+    size_t idx = 0;
+    for (const Json *it = items ? items->child : NULL; it && idx < n; it = it->next) {
+        if (it->type != J_OBJECT || json_int(it, "type", 0) != ITEM_LOGIN) continue;
+        const char *del = json_string(it, "deletedDate");
+        if (del && *del) continue;
+        const Json *login = json_get(it, "login");
+        const Json *pw = login ? json_get(login, "password") : NULL;
+        if (!pw || pw->type != J_STRING || pw->length == 0) continue;
+        list[idx].item = it;
+        list[idx].flags = vault_password_flags(pw->text, pw->length);
+        list[idx].group_size = 1;
+        list[idx].group_id = 0;
+        blake2b(dig[idx].digest, 32, key, sizeof key, pw->text, pw->length);
+        dig[idx].orig = idx;
+        idx++;
+    }
+    wipe(key, sizeof key);
+    if (n > 1) {
+        qsort(dig, n, sizeof *dig, cmp_audit_digest);
+        size_t gid = 0;
+        for (size_t i = 0; i < n; ) {
+            size_t j = i + 1;
+            while (j < n && !memcmp(dig[i].digest, dig[j].digest, 32)) j++;
+            if (j - i >= 2) {
+                gid++;
+                sum.reuse_groups++;
+                for (size_t k = i; k < j; k++) {
+                    list[dig[k].orig].flags |= VAULT_HEALTH_REUSED;
+                    list[dig[k].orig].group_size = j - i;
+                    list[dig[k].orig].group_id = gid;
+                }
+            }
+            i = j;
+        }
+    }
+    sum.logins = n;
+    for (size_t i = 0; i < n; i++) {
+        unsigned f = list[i].flags;
+        if (!f) sum.healthy++;
+        if (f & VAULT_HEALTH_LEAKED) sum.leaked++;
+        if (f & (VAULT_HEALTH_SHORT | VAULT_HEALTH_RUN)) sum.weak++;
+        if (f & VAULT_HEALTH_REUSED) sum.reused++;
+    }
+    if (summary) *summary = sum;
+    bool ok = true;
+    if (a && out_json) {
+        Json *obj = json_new(a, J_OBJECT);
+        Json *issues = json_new(a, J_ARRAY);
+        if (!obj || !issues) { ok = false; goto done; }
+        json_add(obj, "logins", audit_num(a, sum.logins), a);
+        json_add(obj, "healthy", audit_num(a, sum.healthy), a);
+        json_add(obj, "flagged", audit_num(a, sum.logins - sum.healthy), a);
+        json_add(obj, "leaked", audit_num(a, sum.leaked), a);
+        json_add(obj, "weak", audit_num(a, sum.weak), a);
+        json_add(obj, "reused", audit_num(a, sum.reused), a);
+        json_add(obj, "reuseGroups", audit_num(a, sum.reuse_groups), a);
+        /* Emit highest severity first: leaked -> reused -> weak, preserving vault order within each tier */
+        for (int pass = 0; pass < 3; pass++) {
+            for (size_t i = 0; i < n; i++) {
+                unsigned f = list[i].flags;
+                if (!f) continue;
+                int tier = (f & VAULT_HEALTH_LEAKED) ? 0 : (f & VAULT_HEALTH_REUSED) ? 1 : 2;
+                if (tier != pass) continue;
+                const Json *it = list[i].item;
+                const Json *login = json_get(it, "login");
+                const char *id = json_string(it, "id"), *name = json_string(it, "name"), *user = login ? json_string(login, "username") : NULL;
+                Json *row = json_new(a, J_OBJECT);
+                if (!row) { ok = false; goto done; }
+                json_add(row, "id", json_new_string(a, id ? id : ""), a);
+                json_add(row, "name", json_new_string(a, name ? name : ""), a);
+                json_add(row, "username", json_new_string(a, user ? user : ""), a);
+                json_add(row, "leaked", json_new(a, (f & VAULT_HEALTH_LEAKED) ? J_TRUE : J_FALSE), a);
+                json_add(row, "weak", json_new(a, (f & (VAULT_HEALTH_SHORT | VAULT_HEALTH_RUN)) ? J_TRUE : J_FALSE), a);
+                json_add(row, "short", json_new(a, (f & VAULT_HEALTH_SHORT) ? J_TRUE : J_FALSE), a);
+                json_add(row, "run", json_new(a, (f & VAULT_HEALTH_RUN) ? J_TRUE : J_FALSE), a);
+                json_add(row, "reused", json_new(a, (f & VAULT_HEALTH_REUSED) ? J_TRUE : J_FALSE), a);
+                json_add(row, "reuseCount", audit_num(a, (f & VAULT_HEALTH_REUSED) ? list[i].group_size : 0), a);
+                if (f & VAULT_HEALTH_REUSED) {
+                    Json *peers = json_new(a, J_ARRAY);
+                    size_t added = 0;
+                    for (size_t k = 0; k < n && added < 8; k++) {
+                        if (k == i || list[k].group_id != list[i].group_id) continue;
+                        const char *pn = json_string(list[k].item, "name");
+                        json_add(peers, NULL, json_new_string(a, pn && *pn ? pn : "Unnamed"), a);
+                        added++;
+                    }
+                    json_add(row, "reusedWith", peers, a);
+                }
+                json_add(issues, NULL, row, a);
+            }
+        }
+        json_add(obj, "issues", issues, a);
+        *out_json = obj;
+    }
+done:
+    if (n) {
+        secret_free(list, n * sizeof *list);
+        secret_free(dig, n * sizeof *dig);
+    }
+    return ok;
+}
+
+static bool slots_set(Vault *v, const uint8_t *src, size_t bytes, uint32_t count)
+{
+    uint8_t *copy = bytes ? malloc(bytes) : NULL;
+    if (bytes && !copy) return false;
+    if (bytes) memcpy(copy, src, bytes);
+    free(v->slots_raw);
+    v->slots_raw = copy;
+    v->slots_bytes = bytes;
+    v->slot_count = count;
+    return true;
+}
+
+static bool slots_append(Vault *v, const uint8_t *bytes, size_t len)
+{
+    if (v->slot_count >= SLOTS_MAX) return false;
+    uint8_t *more = realloc(v->slots_raw, v->slots_bytes + len);
+    if (!more) return false;
+    memcpy(more + v->slots_bytes, bytes, len);
+    v->slots_raw = more;
+    v->slots_bytes += len;
+    v->slot_count++;
+    return true;
+}
+
+static bool put_slot4_pass(Vault *v, const VaultKeys *k, const uint8_t data[32])
+{
+    uint8_t s[SLOT4_HDR + SLOT4_PASS_BODY] = {0}, wrap[32], ad[8 + SLOT4_HDR + 68];
+    uint32_t kind = k->has_keyfile ? 4 : 1;
+    put32(s, kind); put32(s + 4, SLOT4_PASS_BODY);
+    uint8_t *b = s + SLOT4_HDR;
+    put32(b, k->memory_kib); put32(b + 4, k->passes); put32(b + 8, k->lanes);
+    memcpy(b + 12, k->salt, 16);
+    memcpy(b + 28, k->check, 16);
+    if (!random_bytes(b + 44, 24)) return false;
+    blake2b(wrap, 32, k->master, 32, "vault wrap", 10);
+    memcpy(ad, MAGIC4, 8);
+    memcpy(ad + 8, s, SLOT4_HDR + 68);
+    xchacha20poly1305_seal(wrap, b + 44, ad, sizeof ad, data, 32, b + 68);
+    wipe(wrap, sizeof wrap);
+    return slots_append(v, s, sizeof s);
+}
+
+static bool put_slot4_pq(Vault *v, const VaultPqSlot *pq, const uint8_t data[32])
+{
+    uint8_t s[SLOT4_HDR + SLOT4_PQ_BODY], ss[MLKEM1024_SS], wrap[32];
+    memset(s, 0, sizeof s);
+    put32(s, 3); put32(s + 4, SLOT4_PQ_BODY);
+    uint8_t *b = s + SLOT4_HDR;
+    put32(b, pq->memory_kib); put32(b + 4, pq->passes); put32(b + 8, pq->lanes);
+    memcpy(b + 12, pq->salt, 16);
+    memcpy(b + 28, pq->ek, MLKEM1024_EK);
+    if (!mlkem1024_encaps(pq->ek, MLKEM1024_EK, b + 28 + MLKEM1024_EK, ss)) return false;
+    if (!random_bytes(b + 28 + MLKEM1024_EK + MLKEM1024_CT, 24)) { wipe(ss, sizeof ss); return false; }
+    blake2b(wrap, 32, ss, sizeof ss, "vault pqwrap", 12);
+    wipe(ss, sizeof ss);
+    uint8_t ad[8 + SLOT4_HDR + 28 + MLKEM1024_EK + MLKEM1024_CT + 24];
+    memcpy(ad, MAGIC4, 8);
+    memcpy(ad + 8, s, SLOT4_HDR + 28 + MLKEM1024_EK + MLKEM1024_CT + 24);
+    xchacha20poly1305_seal(wrap, b + 28 + MLKEM1024_EK + MLKEM1024_CT, ad, sizeof ad, data, 32,
+                           b + 28 + MLKEM1024_EK + MLKEM1024_CT + 24);
+    wipe(wrap, sizeof wrap);
+    return slots_append(v, s, sizeof s);
+}
+
+/* Extracts the existing PQ recovery slot (kind 3) from a Format 4 vault's slots_raw, if present. */
+static bool find_pq_slot(const Vault *v, VaultPqSlot *out)
+{
+    if (v->format != 4 || !v->slots_raw) return false;
+    size_t off = 0;
+    for (uint32_t i = 0; i < v->slot_count && off + SLOT4_HDR <= v->slots_bytes; i++) {
+        uint32_t kind = get32(v->slots_raw + off), blen = get32(v->slots_raw + off + 4);
+        if (v->slots_bytes - off - SLOT4_HDR < blen) return false;
+        if (kind == 3 && blen == SLOT4_PQ_BODY) {
+            const uint8_t *b = v->slots_raw + off + SLOT4_HDR;
+            out->memory_kib = get32(b); out->passes = get32(b + 4); out->lanes = get32(b + 8);
+            memcpy(out->salt, b + 12, 16);
+            memcpy(out->ek, b + 28, MLKEM1024_EK);
+            return mlkem1024_ek_check(out->ek, MLKEM1024_EK);
+        }
+        off += SLOT4_HDR + blen;
+    }
+    return false;
+}
+
+static bool new_keys(Vault *v, const char *password, size_t password_size, const char *keyfile, uint32_t memory_kib,
+                     char *error, size_t error_size)
 {
     if (password_size > VAULT_PASSWORD_MAX) {
         char most[32];
@@ -682,29 +1284,29 @@ static bool new_keys(Vault *v, const char *password, size_t password_size, uint3
         say(error, error_size, "A master password is at most %s bytes (this one has more), so every app of vault takes it whole%s", most, NULL);
         return false;
     }
+    if (!vault_password_ok(password, password_size, false, error, error_size)) return false;   /* the least one new (row 16) */
     if (!settings_ok(memory_kib, VAULT_PASSES, VAULT_LANES)) {   /* a key no reader opens would lock the vault */
         say(error, error_size, "That key memory is outside what vault opens (%s to %s): nothing was changed", "32 KiB", "4 GiB");
         return false;
     }
     if (!v->keys && !(v->keys = arena_alloc(&v->key_arena, sizeof *v->keys))) { say(error, error_size, "Out of memory%s%s", NULL, NULL); return false; }
-    VaultKeys k = {.memory_kib = memory_kib, .passes = VAULT_PASSES, .lanes = VAULT_LANES};
-    if (!random_bytes(k.salt, 16)) { say(error, error_size, "The system gave no random bytes%s%s", NULL, NULL); return false; }
+    VaultKeys k = {.memory_kib = memory_kib, .passes = VAULT_PASSES, .lanes = VAULT_LANES, .kind = keyfile ? 4 : 1};
+    if (keyfile) {
+        if (!vault_keyfile_hash(keyfile, k.keyfile, error, error_size)) { wipe(&k, sizeof k); return false; }
+        k.has_keyfile = true;
+    }
+    if (!random_bytes(k.salt, 16)) { wipe(&k, sizeof k); say(error, error_size, "The system gave no random bytes%s%s", NULL, NULL); return false; }
     Forms f;
     bool made = password_forms(password, password_size, &f) && derive(&k, f.text[0], f.length[0]);   /* NFC: the first form */
     forms_free(&f);
-    if (!made) { say(error, error_size, "Out of memory for the key (%s)%s", "Argon2id", NULL); return false; }
+    if (!made) { wipe(&k, sizeof k); say(error, error_size, "Out of memory for the key (%s)%s", "Argon2id", NULL); return false; }
     *v->keys = k;
     wipe(&k, sizeof k);
     return true;
 }
 
-bool vault_create(Vault *v, const char *path, const char *password, size_t password_size, char *error, size_t error_size)
-{
-    return vault_create_with(v, path, password, password_size, VAULT_MEMORY_KIB, error, error_size);
-}
-
-bool vault_create_with(Vault *v, const char *path, const char *password, size_t password_size, uint32_t memory_kib,
-                       char *error, size_t error_size)
+bool vault_create_kf(Vault *v, const char *path, const char *password, size_t password_size, const char *keyfile,
+                     uint32_t memory_kib, char *error, size_t error_size)
 {
     *v = (Vault){0};
     vault_real_path(path, v->path, sizeof v->path);
@@ -718,25 +1320,42 @@ bool vault_create_with(Vault *v, const char *path, const char *password, size_t 
     path = v->path;
     if (vault_present(path)) { say(error, error_size, "%s already exists (or its backups do): open it, or choose another name%s", path, NULL); return false; }
     if (!password_size) { say(error, error_size, "Choose a master password: an empty one would open the vault on Enter alone%s%s", NULL, NULL); return false; }
-    if (!new_keys(v, password, password_size, memory_kib, error, error_size)) { vault_close(v); return false; }
+    if (!new_keys(v, password, password_size, keyfile, memory_kib ? memory_kib : VAULT_MEMORY_KIB, error, error_size)) { vault_close(v); return false; }
+    if (!random_bytes(v->keys->data, 32)) { vault_close(v); say(error, error_size, "The system gave no random bytes%s%s", NULL, NULL); return false; }
+    blake2b(v->keys->enc, 32, v->keys->data, 32, "vault encrypt", 13);
+    v->format = 4;
+    if (!put_slot4_pass(v, v->keys, v->keys->data)) { vault_close(v); say(error, error_size, "Out of memory%s%s", NULL, NULL); return false; }
     if (!(v->doc = new_document(&v->arena))) { vault_close(v); say(error, error_size, "Out of memory%s%s", NULL, NULL); return false; }
     if (!vault_save(v, error, error_size)) { vault_close(v); return false; }
     return true;
 }
 
-/* A recovery code as typed: case ignored, spaces and "-" dropped, I and L read as 1 and O as 0, into its 32 characters
-   of Crockford's base32 (out: 33 bytes with the end) and its 20 bytes; false when it is not one or its check fails. */
+bool vault_create(Vault *v, const char *path, const char *password, size_t password_size, char *error, size_t error_size)
+{
+    return vault_create_kf(v, path, password, password_size, NULL, VAULT_MEMORY_KIB, error, error_size);
+}
+
+bool vault_create_with(Vault *v, const char *path, const char *password, size_t password_size, uint32_t memory_kib,
+                       char *error, size_t error_size)
+{
+    return vault_create_kf(v, path, password, password_size, NULL, memory_kib, error, error_size);
+}
+
+/* Recovery codes as typed: case ignored, spaces and "-" dropped, I and L read as 1 and O as 0.
+   Supports both Format 4 PQ 256-bit codes (56 Crockford chars = 32 random bytes + 3-byte check) and
+   legacy Format 2 144-bit codes (32 Crockford chars = 18 random bytes + 2-byte check).
+   Returns 56 for PQ code, 32 for legacy code, 0 when invalid or checksum fails. */
 static const char CROCKFORD[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-static bool code_read(const char *typed, char out[33], uint8_t bytes[20])
+static int code_read_any(const char *typed, char out[57], uint8_t bytes[35])
 {
     size_t n = 0;
-    memset(bytes, 0, 20);
+    memset(bytes, 0, 35);
     for (const char *c = typed; c && *c; c++) {
         if (*c == ' ' || *c == '-') continue;
         char u = *c >= 'a' && *c <= 'z' ? (char)(*c - 32) : *c;
         u = u == 'I' || u == 'L' ? '1' : u == 'O' ? '0' : u;
         const char *at = u ? strchr(CROCKFORD, u) : NULL;
-        if (!at || n == 32) return false;
+        if (!at || n == 56) return 0;
         const unsigned value = (unsigned)(at - CROCKFORD);
         out[n] = u;
         for (int b = 4; b >= 0; b--) {
@@ -746,17 +1365,24 @@ static bool code_read(const char *typed, char out[33], uint8_t bytes[20])
         n++;
     }
     out[n] = 0;
-    if (n != 32) return false;
-    uint8_t check[2];
-    blake2b(check, 2, "vault code", 10, bytes, 18);
-    return check[0] == bytes[18] && check[1] == bytes[19];
+    if (n == 56) {
+        uint8_t check[3];
+        blake2b(check, 3, "vault pqcode", 12, bytes, 32);
+        return check[0] == bytes[32] && check[1] == bytes[33] && check[2] == bytes[34] ? 56 : 0;
+    }
+    if (n == 32) {
+        uint8_t check[2];
+        blake2b(check, 2, "vault code", 10, bytes, 18);
+        return check[0] == bytes[18] && check[1] == bytes[19] ? 32 : 0;
+    }
+    return 0;
 }
 
 /* One file tried: keys derived again only when no way into it has the salt and settings of the last ones. The way in
-   is chosen by what was typed: the master password (its forms) for the master password's slot, or a recovery code for
-   the code's. */
-static Json *try_file(Vault *v, const char *file, const char *password, size_t password_size, bool code, Parsed *p,
-                      const char **why, uint8_t **bytes, uint8_t data[32])
+   is chosen by what was typed: the master password (its forms + optional keyfile) for the master slot, or a recovery
+   code for the code slot (Format 4 PQ ML-KEM-1024 or legacy Format 2). */
+static Json *try_file(Vault *v, const char *file, const char *password, size_t password_size, const uint8_t *kf_hash,
+                      bool code, Parsed *p, const char **why, uint8_t **bytes, uint8_t data[32])
 {
     size_t size;
     *bytes = NULL;
@@ -765,22 +1391,51 @@ static Json *try_file(Vault *v, const char *file, const char *password, size_t p
     if (!v->keys && !(v->keys = arena_alloc(&v->key_arena, sizeof *v->keys))) { *why = "out of memory"; return NULL; }
     const Slot *known = slot_with(p, v->keys->salt);
     if (known && known->memory_kib == v->keys->memory_kib && known->passes == v->keys->passes && known->lanes == v->keys->lanes &&
-        (!password || known->kind == (code ? 2u : 1u)))
+        (!password || (code ? (known->kind == 2 || known->kind == 3) : (known->kind == 1 || known->kind == 4))))
         return unseal(p, v->keys, &v->arena, why, data);
     if (!password) { *why = "wrong"; return NULL; }   /* opened with a kept key: it is another file's key */
-    const Slot *s = slot_kind(p, code ? 2 : 1);
-    if (!s) { *why = "wrong"; return NULL; }   /* a code for a vault without one */
+    const Slot *s = code ? slot_recovery(p) : slot_master(p);
+    if (!s) { *why = "wrong"; return NULL; }
+    if (!code && s->kind == 4 && !kf_hash) { *why = "keyfile_needed"; return NULL; }
+    if (!code && s->kind == 1 && kf_hash) { *why = "keyfile_unused"; return NULL; }
     VaultKeys k = {.memory_kib = s->memory_kib, .passes = s->passes, .lanes = s->lanes, .kind = s->kind};
     memcpy(k.salt, s->salt, 16);
+    if (!code && s->kind == 4 && kf_hash) { k.has_keyfile = true; memcpy(k.keyfile, kf_hash, 32); }
     Json *doc = NULL;
     *why = "wrong";
     if (code) {
-        char text[33];
-        uint8_t raw[20];
-        const bool read = code_read(password, text, raw);
+        char text[57];
+        uint8_t raw[35];
+        int kind_len = code_read_any(password, text, raw);
         wipe(raw, sizeof raw);
-        if (read && !derive(&k, text, 32)) *why = "out of memory for the key";
-        else if (read) { *v->keys = k; doc = unseal(p, v->keys, &v->arena, why, data); }
+        if (s->kind == 3 && kind_len == 56) {
+            uint8_t dz[64], ek[MLKEM1024_EK];
+            uint8_t *dk = secret_alloc(MLKEM1024_DK);
+            if (!dk) { *why = "out of memory for the key"; }
+            else if (!argon2id(text, 56, s->salt, 16, NULL, 0, NULL, 0, s->memory_kib, s->passes, s->lanes, dz, 64))
+                *why = "out of memory for the key";
+            else {
+                mlkem1024_keypair_derand(dz, dz + 32, ek, dk);
+                if (equal_secret(ek, s->bytes + SLOT4_HDR + 28, MLKEM1024_EK)) {
+                    uint8_t *kept_dk = v->keys->pq_dk ? v->keys->pq_dk : arena_alloc(&v->key_arena, MLKEM1024_DK);
+                    if (!kept_dk) *why = "out of memory for the key";
+                    else {
+                        memcpy(kept_dk, dk, MLKEM1024_DK);
+                        memcpy(k.check, s->check, 16);
+                        k.pq_dk = kept_dk;
+                        *v->keys = k;
+                        doc = unseal(p, v->keys, &v->arena, why, data);
+                        if (!doc) { wipe(kept_dk, MLKEM1024_DK); v->keys->pq_dk = NULL; }
+                    }
+                }
+            }
+            wipe(dz, sizeof dz);
+            wipe(ek, sizeof ek);
+            secret_free(dk, MLKEM1024_DK);
+        } else if (s->kind == 2 && kind_len == 32) {
+            if (!derive(&k, text, 32)) *why = "out of memory for the key";
+            else { *v->keys = k; doc = unseal(p, v->keys, &v->arena, why, data); }
+        }
         wipe(text, sizeof text);
     } else {
         Forms f;
@@ -800,20 +1455,21 @@ static Json *try_file(Vault *v, const char *file, const char *password, size_t p
 static void adopt(Vault *v, const Parsed *p, const uint8_t data[32])
 {
     v->format = p->format;
-    v->slot_count = p->format == 2 ? p->slots : 0;
-    if (p->format == 2) {
-        memcpy(v->slots, p->header + HEADER2, (size_t)SLOT * p->slots);
+    if (p->format == 2 || p->format == 4) {
+        size_t sb = p->header_size - HEADER2;
+        slots_set(v, p->header + HEADER2, sb, p->slots);
         memcpy(v->keys->data, data, 32);
         blake2b(v->keys->enc, 32, data, 32, "vault encrypt", 13);
         const Slot *s = slot_with(p, v->keys->salt);
         v->keys->kind = s ? s->kind : 1;
     } else {
+        slots_set(v, NULL, 0, 0);
         blake2b(v->keys->enc, 32, v->keys->master, 32, "vault encrypt", 13);
         v->keys->kind = 1;
     }
 }
 
-/* Where a copy stands, from the file it read or wrote: the checksum ending it, and a digest of its ways in (format 2's
+/* Where a copy stands, from the file it read or wrote: the checksum ending it, and a digest of its ways in (format 2/4's
    slots as written, format 1's salt and check). */
 static void ways_digest(const Parsed *p, uint8_t out[32])
 {
@@ -821,7 +1477,7 @@ static void ways_digest(const Parsed *p, uint8_t out[32])
     blake2b_init(&s, 32, "vault ways", 10);
     const uint8_t f = (uint8_t)p->format;
     blake2b_update(&s, &f, 1);
-    if (p->format == 2) blake2b_update(&s, p->header + HEADER2, (size_t)SLOT * p->slots);
+    if (p->format == 2 || p->format == 4) blake2b_update(&s, p->header + HEADER2, p->header_size - HEADER2);
     else { blake2b_update(&s, p->salt, 16); blake2b_update(&s, p->check, 16); }
     blake2b_final(&s, out);
 }
@@ -870,15 +1526,21 @@ static bool set_aside(const char *path, char *aside, size_t size)
     return ok;
 }
 
-/* With the master password, or (password NULL) with a key kept from an earlier open. */
-static bool open_vault(Vault *v, const char *path, const char *password, size_t password_size, const uint8_t *kept, bool code,
-                       bool readonly, char *error, size_t error_size)
+/* With the master password (+ optional keyfile), or (password NULL) with a key kept from an earlier open. */
+static bool open_vault(Vault *v, const char *path, const char *password, size_t password_size, const char *keyfile,
+                       const uint8_t *kept, bool code, bool readonly, char *error, size_t error_size)
 {
     *v = (Vault){0};
     vault_real_path(path, v->path, sizeof v->path);   /* a link to the vault: its saves go beside the file it names */
     path = v->path;
+    uint8_t kf_buf[32];
+    const uint8_t *kf_ptr = NULL;
+    if (keyfile && *keyfile) {
+        if (!vault_keyfile_hash(keyfile, kf_buf, error, error_size)) return false;
+        kf_ptr = kf_buf;
+    }
     if (kept) {
-        if (!(v->keys = arena_alloc(&v->key_arena, sizeof *v->keys))) { say(error, error_size, "Out of memory%s%s", NULL, NULL); return false; }
+        if (!(v->keys = arena_alloc(&v->key_arena, sizeof *v->keys))) { wipe(kf_buf, sizeof kf_buf); say(error, error_size, "Out of memory%s%s", NULL, NULL); return false; }
         memcpy(v->keys->master, kept, 32);
         memcpy(v->keys->salt, kept + 32, 16);
         v->keys->memory_kib = get32(kept + 48);
@@ -890,19 +1552,27 @@ static bool open_vault(Vault *v, const char *path, const char *password, size_t 
     Parsed p;
     const char *why = NULL;
     uint8_t *bytes, data[32];
-    v->doc = try_file(v, path, password, password_size, code, &p, &why, &bytes, data);
+    v->doc = try_file(v, path, password, password_size, kf_ptr, code, &p, &why, &bytes, data);
     if (v->doc) { adopt(v, &p, data); seen(v, &p); }   /* before its bytes go: the slots are read from them */
     wipe(data, sizeof data);
     const char *foreign = v->doc ? NULL : not_ours(why);
     free(bytes);
-    if (v->doc) { v->generation = p.generation; v->saved = p.saved; v->by_code = code; return true; }
-    if (!strcmp(why, "missing") && !vault_present(path)) { vault_close(v); say(error, error_size, "There is no vault at %s%s", path, NULL); return false; }
-    if (!strcmp(why, "wrong") && kept) { vault_close(v); say(error, error_size, "The kept key no longer opens this vault (its master password changed): unlock with the master password%s%s", NULL, NULL); return false; }
-    if (!strcmp(why, "wrong")) { vault_close(v); say(error, error_size, code ? "Wrong recovery code (or this vault has none)%s%s" : "Wrong master password%s%s", NULL, NULL); return false; }
+    if (v->doc) { wipe(kf_buf, sizeof kf_buf); v->generation = p.generation; v->saved = p.saved; v->by_code = code; return true; }
+    if (!strcmp(why, "missing") && !vault_present(path)) { wipe(kf_buf, sizeof kf_buf); vault_close(v); say(error, error_size, "There is no vault at %s%s", path, NULL); return false; }
+    if (!strcmp(why, "keyfile_needed")) { wipe(kf_buf, sizeof kf_buf); vault_close(v); say(error, error_size, "This vault requires its keyfile (pass --keyfile FILE or set VAULT_KEYFILE)%s%s", NULL, NULL); return false; }
+    if (!strcmp(why, "keyfile_unused")) { wipe(kf_buf, sizeof kf_buf); vault_close(v); say(error, error_size, "This vault does not use a keyfile%s%s", NULL, NULL); return false; }
+    if (!strcmp(why, "wrong") && kept) { wipe(kf_buf, sizeof kf_buf); vault_close(v); say(error, error_size, "The kept key no longer opens this vault (its master password changed): unlock with the master password%s%s", NULL, NULL); return false; }
+    if (!strcmp(why, "wrong")) {
+        wipe(kf_buf, sizeof kf_buf); vault_close(v);
+        say(error, error_size, code ? "Wrong recovery code (or this vault has none)%s%s"
+            : kf_ptr ? "Wrong master password or keyfile%s%s" : "Wrong master password%s%s", NULL, NULL);
+        return false;
+    }
     /* only damage is repaired from a backup (cut short, bytes changed, a seal that does not open): a file this program
        cannot read for another reason is refused, and nothing is changed, so an older vault never rolls a newer file back */
-    if (foreign) { vault_close(v); say(error, error_size, "Not opened: %s. Nothing was changed%s", foreign, NULL); return false; }
+    if (foreign) { wipe(kf_buf, sizeof kf_buf); vault_close(v); say(error, error_size, "Not opened: %s. Nothing was changed%s", foreign, NULL); return false; }
     if (!strncmp(why, "out of memory", 13)) {
+        wipe(kf_buf, sizeof kf_buf);
         vault_close(v);
         say(error, error_size, "This device could not give the memory the vault's key setting needs. Nothing was changed%s%s", NULL, NULL);
         return false;
@@ -922,11 +1592,11 @@ static bool open_vault(Vault *v, const char *path, const char *password, size_t 
     for (size_t i = 0; i < n && !v->doc; i++) {
         snprintf(file, sizeof file, "%s/%s", dir, names[i].name);
         arena_wipe(&v->arena);
-        v->doc = try_file(v, file, password, password_size, code, &p, &why, &bytes, data);
+        v->doc = try_file(v, file, password, password_size, kf_ptr, code, &p, &why, &bytes, data);
         if (v->doc) { adopt(v, &p, data); seen(v, &p); v->by_code = code; }
         wipe(data, sizeof data);
         free(bytes);
-        if (!v->doc && !strcmp(why, "wrong")) {
+        if (!v->doc && (!strcmp(why, "wrong") || !strcmp(why, "keyfile_needed") || !strcmp(why, "keyfile_unused"))) {
             wrong = true;
             if (!newer) { newer = names[i].name; newer_why = code ? "opens only with another recovery code or the master password"
                                                                   : "opens only with another master password (it was changed)"; }
@@ -941,6 +1611,7 @@ static bool open_vault(Vault *v, const char *path, const char *password, size_t 
             snprintf(said, sizeof said, "Not opened: the vault file is damaged (%.100s), and its newer backup %.80s %.150s, so "
                      "an older backup would bring back what was replaced and drop what was saved since. Nothing was changed",
                      damage, newer, newer_why);
+            wipe(kf_buf, sizeof kf_buf);
             vault_close(v);
             free(names);
             say(error, error_size, "%s%s", said, NULL);
@@ -965,6 +1636,7 @@ static bool open_vault(Vault *v, const char *path, const char *password, size_t 
                 snprintf(v->note + strlen(v->note), sizeof v->note - strlen(v->note), " It could not be rewritten: %s", repair);
         }
     }
+    wipe(kf_buf, sizeof kf_buf);
     free(names);
     if (v->doc) return true;
     vault_close(v);
@@ -980,37 +1652,49 @@ static bool opened(Vault *v, bool ok)
     return ok;
 }
 
+bool vault_open_kf(Vault *v, const char *path, const char *password, size_t password_size, const char *keyfile,
+                   char *error, size_t error_size)
+{
+    return opened(v, open_vault(v, path, password ? password : "", password_size, keyfile, NULL, false, false, error, error_size));
+}
+
 bool vault_open(Vault *v, const char *path, const char *password, size_t password_size, char *error, size_t error_size)
 {
-    return opened(v, open_vault(v, path, password ? password : "", password_size, NULL, false, false, error, error_size));
+    return vault_open_kf(v, path, password, password_size, NULL, error, error_size);
 }
 
 bool vault_open_code(Vault *v, const char *path, const char *code, char *error, size_t error_size)
 {
-    char text[33];
-    uint8_t raw[20];
-    const bool read = code_read(code, text, raw);   /* its own check first: a typo is said before any key is derived */
+    char text[57];
+    uint8_t raw[35];
+    const int kind_len = code_read_any(code, text, raw);   /* its own check first: a typo is said before any key is derived */
     wipe(text, sizeof text);
     wipe(raw, sizeof raw);
-    if (!read) {
+    if (!kind_len) {
         *v = (Vault){0};
         say(error, error_size, "That is not a recovery code as typed: a character is wrong, missing or one too many (its last "
             "characters check the others). Nothing was changed%s%s", NULL, NULL);
         return false;
     }
-    return opened(v, open_vault(v, path, code, strlen(code), NULL, true, false, error, error_size));
+    return opened(v, open_vault(v, path, code, strlen(code), NULL, NULL, true, false, error, error_size));
 }
 
-bool vault_open_readonly(Vault *v, const char *path, const char *password, size_t password_size, char *error, size_t error_size)
+bool vault_open_readonly_kf(Vault *v, const char *path, const char *password, size_t password_size, const char *keyfile,
+                            char *error, size_t error_size)
 {
-    const bool ok = opened(v, open_vault(v, path, password ? password : "", password_size, NULL, false, true, error, error_size));
+    const bool ok = opened(v, open_vault(v, path, password ? password : "", password_size, keyfile, NULL, false, true, error, error_size));
     if (ok) snprintf(v->hold, sizeof v->hold, "it was opened to be read only");
     return ok;
 }
 
+bool vault_open_readonly(Vault *v, const char *path, const char *password, size_t password_size, char *error, size_t error_size)
+{
+    return vault_open_readonly_kf(v, path, password, password_size, NULL, error, error_size);
+}
+
 bool vault_open_key(Vault *v, const char *path, const uint8_t key[VAULT_KEY_BYTES], char *error, size_t error_size)
 {
-    return opened(v, open_vault(v, path, NULL, 0, key, false, false, error, error_size));
+    return opened(v, open_vault(v, path, NULL, 0, NULL, key, false, false, error, error_size));
 }
 
 void vault_key(const Vault *v, uint8_t out[VAULT_KEY_BYTES])
@@ -1033,7 +1717,7 @@ static bool bring_in(Vault *v, const Parsed *p, uint64_t *generation, bool *dama
     *damaged = false;
     const Slot *ours = slot_with(p, v->keys->salt);
     if (!ours || !equal_secret(ours->check, v->keys->check, 16)) {
-        say(error, error_size, v->keys->kind == 2 ? "The vault was saved elsewhere with a new recovery code since it was opened by "
+        say(error, error_size, (v->keys->kind == 2 || v->keys->kind == 3) ? "The vault was saved elsewhere with a new recovery code since it was opened by "
             "the old one: close and open it again%s%s" : "The vault was saved elsewhere with another master password since it was opened: "
             "close and open it again%s%s", NULL, NULL);
         return false;
@@ -1053,7 +1737,7 @@ static bool bring_in(Vault *v, const Parsed *p, uint64_t *generation, bool *dama
     if (other && !vault_merge(v, other, NULL, NULL, NULL)) {
         say(error, error_size, "Out of memory while bringing in what was saved elsewhere: nothing was saved%s%s", NULL, NULL);
         ok = false;
-    } else if (other && p->format == 2 && !v->slots_changed) adopt(v, p, their_data);
+    } else if (other && (p->format == 2 || p->format == 4) && !v->slots_changed) adopt(v, p, their_data);
     wipe(their_data, sizeof their_data);
     arena_wipe(&theirs);
     if (!other && !strcmp(why, "its sealed contents do not open (damaged)")) *damaged = true;
@@ -1195,9 +1879,10 @@ done:
     return ok;
 }
 
-static bool put_slot(Vault *v, const VaultKeys *k, const uint8_t data[32]);
+static bool put_slot2(Vault *v, const VaultKeys *k, const uint8_t data[32]);
 
-bool vault_change_password(Vault *v, const char *password, size_t password_size, uint32_t memory_kib, char *error, size_t error_size)
+bool vault_change_password_kf(Vault *v, const char *password, size_t password_size, const char *keyfile, uint32_t memory_kib,
+                              char *error, size_t error_size)
 {
     /* what was saved elsewhere comes in under the old key first: after the change the file on disk no longer opens with it */
     int lock;
@@ -1222,7 +1907,7 @@ bool vault_change_password(Vault *v, const char *password, size_t password_size,
         Json *other = unseal(&p, v->keys, &theirs, &why, their_data);
         const bool merged = other && vault_merge(v, other, NULL, NULL, NULL);
         if (merged) {
-            if (p.format == 2) adopt(v, &p, their_data);
+            if (p.format == 2 || p.format == 4) adopt(v, &p, their_data);
             seen(v, &p);
             if (p.generation > v->generation) v->generation = p.generation;
         }
@@ -1238,43 +1923,55 @@ bool vault_change_password(Vault *v, const char *password, size_t password_size,
     free(disk);
     unlock_vault(lock);
     VaultKeys old = *v->keys;
-    uint8_t old_slots[SLOTS_MAX][SLOT];
+    uint8_t *old_slots = v->slots_bytes ? malloc(v->slots_bytes) : NULL;
+    if (v->slots_bytes && !old_slots) { wipe(&old, sizeof old); say(error, error_size, "Out of memory%s%s", NULL, NULL); return false; }
+    if (v->slots_bytes) memcpy(old_slots, v->slots_raw, v->slots_bytes);
+    const size_t old_bytes = v->slots_bytes;
     const uint32_t old_count = v->slot_count;
     const int old_format = v->format;
     const bool old_changed = v->slots_changed, had_code = vault_has_code(v);
-    memcpy(old_slots, v->slots, sizeof old_slots);
+    VaultPqSlot kept_pq;
+    const bool keep_pq = find_pq_slot(v, &kept_pq);
     const uint64_t before = v->generation;
     if (error && error_size) error[0] = 0;   /* on success: empty, or what the change did besides */
-    bool ok = new_keys(v, password, password_size, memory_kib ? memory_kib : VAULT_MEMORY_KIB, error, error_size);
-    if (ok && v->format == 2 && old.kind == 2) {
-        /* opened by the recovery code: a new data key, wrapped for the new password and, with the code's own key, for
-           the code, which goes on opening the vault; an old password with a file made before opens nothing saved after */
+    bool ok = new_keys(v, password, password_size, keyfile, memory_kib ? memory_kib : VAULT_MEMORY_KIB, error, error_size);
+    if (ok && old_format == 2 && old.kind == 2 && !keyfile) {
+        /* legacy Format 2 opened by its Format 2 recovery code: rotate data key and re-wrap legacy code slot */
         ok = random_bytes(v->keys->data, 32);
         v->keys->kind = 1;
         blake2b(v->keys->enc, 32, v->keys->data, 32, "vault encrypt", 13);
-        v->slot_count = 0;
-        ok = ok && put_slot(v, v->keys, v->keys->data) && put_slot(v, &old, v->keys->data);
+        slots_set(v, NULL, 0, 0);
+        ok = ok && put_slot2(v, v->keys, v->keys->data) && put_slot2(v, &old, v->keys->data);
         if (!ok) say(error, error_size, "The system gave no random bytes%s%s", NULL, NULL);
         v->slots_changed = true;
-    } else if (ok && v->format == 2) {
-        /* opened by the password (or a key kept for it): the code's key is not here, so the code cannot be wrapped for
-           the new key; the file goes back to format 1, keyed by the new password alone, and the caller says so */
-        v->format = 1;
-        v->slot_count = 0;
-        v->keys->kind = 1;
+    } else if (ok) {
+        /* Unified Format 4: always rotate to a fresh 256-bit data key, wrap for new master password (+ optional
+           keyfile), and automatically re-encapsulate to the existing PQ ML-KEM-1024 recovery slot if one exists so
+           the printed recovery code keeps working across password changes. */
+        ok = random_bytes(v->keys->data, 32);
+        blake2b(v->keys->enc, 32, v->keys->data, 32, "vault encrypt", 13);
+        v->format = 4;
+        slots_set(v, NULL, 0, 0);
+        ok = ok && put_slot4_pass(v, v->keys, v->keys->data);
+        if (ok && keep_pq) ok = put_slot4_pq(v, &kept_pq, v->keys->data);
+        if (!ok) say(error, error_size, "The system gave no random bytes%s%s", NULL, NULL);
         v->slots_changed = true;
     }
     ok = ok && vault_save(v, error, error_size);
     const bool held = !ok && v->generation != before;   /* in place, only its folder flush failed: the file holds the new key */
     if (!ok && !held) {
         *v->keys = old;
-        memcpy(v->slots, old_slots, sizeof old_slots);
-        v->slot_count = old_count;
+        slots_set(v, old_slots, old_bytes, old_count);
         v->format = old_format;
         v->slots_changed = old_changed;
-    } else v->by_code = false;
-    static const char DROPPED[] = "The recovery code made before no longer opens the vault: a new master password gives the "
-                                  "vault a new key, and the code could not be wrapped for it. Make a new code";
+    } else {
+        if (old.pq_dk) wipe(old.pq_dk, MLKEM1024_DK);
+        v->keys->pq_dk = NULL;
+        v->by_code = false;
+    }
+    free(old_slots);
+    static const char DROPPED[] = "The legacy format 2 recovery code made before no longer opens the vault: a new master password gives the "
+                                  "vault a new key, and a legacy code could not be wrapped for it. Make a new post-quantum recovery code";
     const bool dropped = (ok || held) && had_code && !vault_has_code(v);
     if (held && error && error_size) {
         char why[600];
@@ -1286,9 +1983,13 @@ bool vault_change_password(Vault *v, const char *password, size_t password_size,
     return ok;
 }
 
-/* A format 2 slot for k (its kind, settings, salt and check) wrapping data under k's master, after the slots there
-   (every change of a secret builds them again for a new data key). False when the system gives no random bytes. */
-static bool put_slot(Vault *v, const VaultKeys *k, const uint8_t data[32])
+bool vault_change_password(Vault *v, const char *password, size_t password_size, uint32_t memory_kib, char *error, size_t error_size)
+{
+    return vault_change_password_kf(v, password, password_size, NULL, memory_kib, error, error_size);
+}
+
+/* Legacy Format 2 slot (only kept for Format 2 recovery -> new password path). */
+static bool put_slot2(Vault *v, const VaultKeys *k, const uint8_t data[32])
 {
     uint8_t s[SLOT] = {0}, wrap[32], ad[80];
     put32(s, k->kind); put32(s + 4, k->memory_kib); put32(s + 8, k->passes); put32(s + 12, k->lanes);
@@ -1300,14 +2001,33 @@ static bool put_slot(Vault *v, const VaultKeys *k, const uint8_t data[32])
     memcpy(ad + 8, s, 72);
     xchacha20poly1305_seal(wrap, s + 48, ad, sizeof ad, data, 32, s + 72);
     wipe(wrap, sizeof wrap);
-    if (v->slot_count == SLOTS_MAX) return false;
-    memcpy(v->slots[v->slot_count++], s, SLOT);
-    return true;
+    return slots_append(v, s, SLOT);
 }
 
 bool vault_has_code(const Vault *v)
 {
-    for (uint32_t i = 0; v->format == 2 && i < v->slot_count; i++) if (get32(v->slots[i]) == 2) return true;
+    if (v->format == 4) {
+        VaultPqSlot dummy;
+        return find_pq_slot(v, &dummy);
+    }
+    if (v->format == 2 && v->slots_raw)
+        for (uint32_t i = 0; i < v->slot_count && (size_t)(i + 1) * SLOT <= v->slots_bytes; i++)
+            if (get32(v->slots_raw + (size_t)i * SLOT) == 2) return true;
+    return false;
+}
+
+bool vault_has_keyfile(const Vault *v)
+{
+    if (v->keys && v->keys->has_keyfile) return true;
+    if (v->format == 4 && v->slots_raw) {
+        size_t off = 0;
+        for (uint32_t i = 0; i < v->slot_count && off + SLOT4_HDR <= v->slots_bytes; i++) {
+            uint32_t kind = get32(v->slots_raw + off), blen = get32(v->slots_raw + off + 4);
+            if (v->slots_bytes - off - SLOT4_HDR < blen) break;
+            if (kind == 4) return true;
+            off += SLOT4_HDR + blen;
+        }
+    }
     return false;
 }
 
@@ -1320,7 +2040,7 @@ bool vault_code_sheet(const char *code, const char *path, int64_t now, char *out
     if (gmtime_r(&when, &t)) strftime(day, sizeof day, "%Y-%m-%d", &t);
     if (!code || strlen(code) != VAULT_CODE_TEXT - 1 || !size) { if (size) out[0] = 0; return false; }
     int n = snprintf(out, size,
-        "VAULT RECOVERY CODE\n"
+        "VAULT RECOVERY CODE (256-bit, post-quantum ML-KEM-1024)\n"
         "\n"
         "    %s\n"
         "\n"
@@ -1341,6 +2061,7 @@ bool vault_code_sheet(const char *code, const char *path, int64_t now, char *out
         "or a cloud folder. If a file of this page was saved to print it, delete\n"
         "that file once it is printed.\n"
         "\n"
+        "Changing your master password keeps this recovery code working.\n"
         "A new code replaces this one: then this page opens only copies and\n"
         "backups saved before the new code.\n",
         code, name, day[0] ? day : "today");
@@ -1348,10 +2069,10 @@ bool vault_code_sheet(const char *code, const char *path, int64_t now, char *out
     return true;
 }
 
-bool vault_code_new(Vault *v, const uint8_t *random18, uint32_t memory_kib, char text[VAULT_CODE_TEXT], char *error, size_t error_size)
+bool vault_code_new(Vault *v, const uint8_t *random32, uint32_t memory_kib, char text[VAULT_CODE_TEXT], char *error, size_t error_size)
 {
     if (!v->keys || !v->doc) { say(error, error_size, "Open the vault first%s%s", NULL, NULL); return false; }
-    if (v->keys->kind == 2) {   /* the master password's key is needed to wrap the new data key for it */
+    if (v->by_code || v->keys->kind == 2 || v->keys->kind == 3) {   /* the master password's key is needed to wrap the new data key for it */
         say(error, error_size, "Set a new master password first: the vault was opened by its recovery code%s%s", NULL, NULL);
         return false;
     }
@@ -1360,16 +2081,16 @@ bool vault_code_new(Vault *v, const uint8_t *random18, uint32_t memory_kib, char
         say(error, error_size, "That key memory is outside what vault opens (%s to %s): no code was made", "32 KiB", "4 GiB");
         return false;
     }
-    if (!v->code_keys && !(v->code_keys = arena_alloc(&v->key_arena, sizeof *v->code_keys))) {
+    if (!v->code_pending && !(v->code_pending = arena_alloc(&v->key_arena, sizeof *v->code_pending))) {
         say(error, error_size, "Out of memory%s%s", NULL, NULL);
         return false;
     }
-    uint8_t raw[20];
-    char canon[33];
-    if (random18) memcpy(raw, random18, 18);
-    else if (!random_bytes(raw, 18)) { say(error, error_size, "The system gave no random bytes%s%s", NULL, NULL); return false; }
-    blake2b(raw + 18, 2, "vault code", 10, raw, 18);
-    for (size_t i = 0; i < 32; i++) {   /* Crockford's base32, 5 bits a character, the first byte's top bit first */
+    uint8_t raw[35], dz[64];
+    char canon[57];
+    if (random32) memcpy(raw, random32, 32);
+    else if (!random_bytes(raw, 32)) { say(error, error_size, "The system gave no random bytes%s%s", NULL, NULL); return false; }
+    blake2b(raw + 32, 3, "vault pqcode", 12, raw, 32);
+    for (size_t i = 0; i < 56; i++) {   /* Crockford's base32, 5 bits a character, the first byte's top bit first */
         unsigned value = 0;
         for (size_t b = 0; b < 5; b++) {
             const size_t bit = i * 5 + b;
@@ -1377,17 +2098,22 @@ bool vault_code_new(Vault *v, const uint8_t *random18, uint32_t memory_kib, char
         }
         canon[i] = CROCKFORD[value];
     }
-    canon[32] = 0;
-    VaultKeys c = {.memory_kib = memory, .passes = VAULT_PASSES, .lanes = VAULT_LANES, .kind = 2};
-    const bool ok = random_bytes(c.salt, 16) && derive(&c, canon, 32);
+    canon[56] = 0;
+    VaultPqSlot pq = {.memory_kib = memory, .passes = VAULT_PASSES, .lanes = VAULT_LANES};
+    uint8_t *dk = secret_alloc(MLKEM1024_DK);
+    const bool ok = dk && random_bytes(pq.salt, 16) &&
+                    argon2id(canon, 56, pq.salt, 16, NULL, 0, NULL, 0, pq.memory_kib, pq.passes, pq.lanes, dz, 64);
     if (ok) {
-        *v->code_keys = c;
+        mlkem1024_keypair_derand(dz, dz + 32, pq.ek, dk);
+        *v->code_pending = pq;
         v->code_waiting = true;
         size_t w = 0;
-        for (size_t i = 0; i < 32; i++) { if (i && i % 4 == 0) text[w++] = '-'; text[w++] = canon[i]; }
+        for (size_t i = 0; i < 56; i++) { if (i && i % 4 == 0) text[w++] = '-'; text[w++] = canon[i]; }
         text[w] = 0;
     } else say(error, error_size, "No key for the code (random bytes or memory)%s%s", NULL, NULL);
-    wipe(&c, sizeof c);
+    secret_free(dk, MLKEM1024_DK);
+    wipe(dz, sizeof dz);
+    wipe(&pq, sizeof pq);
     wipe(raw, sizeof raw);
     wipe(canon, sizeof canon);
     return ok;
@@ -1396,30 +2122,29 @@ bool vault_code_new(Vault *v, const uint8_t *random18, uint32_t memory_kib, char
 bool vault_code_keep(Vault *v, char *error, size_t error_size)
 {
     if (!v->keys || !v->doc) { say(error, error_size, "Open the vault first%s%s", NULL, NULL); return false; }
-    if (!v->code_waiting || !v->code_keys) { say(error, error_size, "No new recovery code is waiting: make one first%s%s", NULL, NULL); return false; }
-    if (v->keys->kind == 2) {
+    if (!v->code_waiting || !v->code_pending) { say(error, error_size, "No new recovery code is waiting: make one first%s%s", NULL, NULL); return false; }
+    if (v->by_code || v->keys->kind == 2 || v->keys->kind == 3) {
         say(error, error_size, "Set a new master password first: the vault was opened by its recovery code%s%s", NULL, NULL);
         return false;
     }
     if (error && error_size) error[0] = 0;   /* on success: empty, or what went wrong after the code was in force */
-    VaultKeys c = *v->code_keys;
+    VaultPqSlot pq = *v->code_pending;
     VaultKeys old = *v->keys;
-    uint8_t old_slots[SLOTS_MAX][SLOT];
+    uint8_t *old_slots = v->slots_bytes ? malloc(v->slots_bytes) : NULL;
+    if (v->slots_bytes && !old_slots) { wipe(&old, sizeof old); say(error, error_size, "Out of memory%s%s", NULL, NULL); return false; }
+    if (v->slots_bytes) memcpy(old_slots, v->slots_raw, v->slots_bytes);
+    const size_t old_bytes = v->slots_bytes;
     const uint32_t old_count = v->slot_count;
     const int old_format = v->format;
     const bool old_changed = v->slots_changed;
-    memcpy(old_slots, v->slots, sizeof old_slots);
-    /* a new data key every time, wrapped for the master password (its slot's salt, check and settings stay) and for the
-       new code: the old code with a file made before opens nothing saved after (format 1 becomes format 2 so) */
+    /* a new data key every time, wrapped for the master password (its slot's salt, check, settings and keyfile flag
+       stay) and encapsulated to the new PQ code's ML-KEM-1024 ek: the old code opens nothing saved after */
     bool ok = random_bytes(v->keys->data, 32);
-    v->slot_count = 0;
-    v->keys->kind = 1;
-    ok = ok && put_slot(v, v->keys, v->keys->data);
-    v->format = 2;
-    memcpy(c.data, v->keys->data, 32);
-    blake2b(c.enc, 32, c.data, 32, "vault encrypt", 13);
+    slots_set(v, NULL, 0, 0);
+    v->keys->kind = v->keys->has_keyfile ? 4 : 1;
+    v->format = 4;
     blake2b(v->keys->enc, 32, v->keys->data, 32, "vault encrypt", 13);
-    ok = ok && put_slot(v, &c, c.data);
+    ok = ok && put_slot4_pass(v, v->keys, v->keys->data) && put_slot4_pq(v, &pq, v->keys->data);
     v->slots_changed = true;
     if (!ok) say(error, error_size, "The system gave no random bytes%s%s", NULL, NULL);
     const uint64_t before = v->generation;
@@ -1433,33 +2158,63 @@ bool vault_code_keep(Vault *v, char *error, size_t error_size)
     ok = ok || held;
     if (!ok) {   /* nothing in force: the code made still waits, and the one before still opens the vault */
         *v->keys = old;
-        memcpy(v->slots, old_slots, sizeof old_slots);
-        v->slot_count = old_count;
+        slots_set(v, old_slots, old_bytes, old_count);
         v->format = old_format;
         v->slots_changed = old_changed;
     } else {
-        wipe(v->code_keys, sizeof *v->code_keys);
+        wipe(v->code_pending, sizeof *v->code_pending);
         v->code_waiting = false;
     }
+    free(old_slots);
     wipe(&old, sizeof old);
-    wipe(&c, sizeof c);
+    wipe(&pq, sizeof pq);
     return ok;
 }
 
-bool vault_verify(Vault *v, const char *password, size_t password_size)
+bool vault_verify_kf(Vault *v, const char *password, size_t password_size, const char *keyfile)
 {
     if (!v->keys) return false;
     VaultKeys k = {.memory_kib = v->keys->memory_kib, .passes = v->keys->passes, .lanes = v->keys->lanes};
     memcpy(k.salt, v->keys->salt, 16);
     uint8_t want[16];
     memcpy(want, v->keys->check, 16);
-    for (uint32_t i = 0; v->format == 2 && i < v->slot_count; i++)   /* the master password's slot */
-        if (get32(v->slots[i]) == 1) {   /* the first, as a reader takes it */
-            k.memory_kib = get32(v->slots[i] + 4); k.passes = get32(v->slots[i] + 8); k.lanes = get32(v->slots[i] + 12);
-            memcpy(k.salt, v->slots[i] + 16, 16);
-            memcpy(want, v->slots[i] + 32, 16);
-            break;
+    bool need_kf = v->keys->has_keyfile;
+    if (v->format == 4 && v->slots_raw) {
+        size_t off = 0;
+        for (uint32_t i = 0; i < v->slot_count && off + SLOT4_HDR <= v->slots_bytes; i++) {
+            uint32_t kind = get32(v->slots_raw + off), blen = get32(v->slots_raw + off + 4);
+            if (v->slots_bytes - off - SLOT4_HDR < blen) break;
+            if ((kind == 1 || kind == 4) && blen == SLOT4_PASS_BODY) {
+                const uint8_t *b = v->slots_raw + off + SLOT4_HDR;
+                k.memory_kib = get32(b); k.passes = get32(b + 4); k.lanes = get32(b + 8);
+                memcpy(k.salt, b + 12, 16);
+                memcpy(want, b + 28, 16);
+                need_kf = kind == 4;
+                break;
+            }
+            off += SLOT4_HDR + blen;
         }
+    } else if (v->format == 2 && v->slots_raw) {
+        for (uint32_t i = 0; i < v->slot_count && (size_t)(i + 1) * SLOT <= v->slots_bytes; i++)
+            if (get32(v->slots_raw + (size_t)i * SLOT) == 1) {
+                const uint8_t *s = v->slots_raw + (size_t)i * SLOT;
+                k.memory_kib = get32(s + 4); k.passes = get32(s + 8); k.lanes = get32(s + 12);
+                memcpy(k.salt, s + 16, 16);
+                memcpy(want, s + 32, 16);
+                need_kf = false;
+                break;
+            }
+    }
+    if (need_kf) {
+        if (keyfile && *keyfile) {
+            char ignore[200];
+            if (!vault_keyfile_hash(keyfile, k.keyfile, ignore, sizeof ignore)) { wipe(&k, sizeof k); return false; }
+            k.has_keyfile = true;
+        } else if (v->keys->has_keyfile) {
+            memcpy(k.keyfile, v->keys->keyfile, 32);
+            k.has_keyfile = true;
+        } else { wipe(&k, sizeof k); return false; }
+    }
     Forms f;
     bool ok = false;
     int n = password_forms(password, password_size, &f);
@@ -1469,8 +2224,14 @@ bool vault_verify(Vault *v, const char *password, size_t password_size)
     return ok;
 }
 
+bool vault_verify(Vault *v, const char *password, size_t password_size)
+{
+    return vault_verify_kf(v, password, password_size, NULL);
+}
+
 void vault_close(Vault *v)
 {
+    free(v->slots_raw);
     arena_wipe(&v->arena);
     arena_wipe(&v->key_arena);
     *v = (Vault){0};
@@ -1508,7 +2269,12 @@ bool vault_check(const char *path, Buf *report)
                          "same one set again (vault passwd), raises it\n");
             }
             size_t n = strlen(line);
-            snprintf(line + n, sizeof line - n, slot_kind(&p, 2) ? "recovery a code is set: it opens the vault without the master password\n"
+            if (slot_kind(&p, 4)) {
+                snprintf(line + n, sizeof line - n, "keyfile  required (256-bit secret mixed into Argon2id)\n");
+                n = strlen(line);
+            }
+            snprintf(line + n, sizeof line - n, slot_kind(&p, 3) ? "recovery a code is set (post-quantum ML-KEM-1024, 256-bit): it opens the vault without the master password and survives password changes\n"
+                     : slot_kind(&p, 2) ? "recovery a code is set (legacy format 2): it opens the vault without the master password\n"
                      : "recovery none: a forgotten master password cannot be got round (vault recovery makes a code)\n");
         }
         free(data);
@@ -1587,7 +2353,8 @@ bool vault_facts(const char *path, int64_t now, Buf *report, uint32_t *memory_ki
                          "the same one set again (vault passwd), raises it\n");
             }
             size_t n = strlen(line);
-            snprintf(line + n, sizeof line - n, "recovery code: %s\n", slot_kind(&p, 2) ? "set" : "none (a forgotten master password loses the vault)");
+            snprintf(line + n, sizeof line - n, "recovery code: %s\n",
+                     slot_kind(&p, 3) ? "set (post-quantum ML-KEM-1024, 256-bit)" : slot_kind(&p, 2) ? "set (legacy)" : "none (a forgotten master password loses the vault)");
         }
     }
     free(data);

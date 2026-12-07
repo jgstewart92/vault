@@ -17,7 +17,7 @@ from a page served on localhost, with a screenshot of each step in build/ui/shot
 2. Delete the template's Main.storyboard, SceneDelegate, ViewController, AppDelegate and main, and "Main storyboard file
    base name" from the target's Info.
 3. Add, without copying: ios/App/*.{h,m}, ios/Shared/*.{h,m}; from the top folder vault.c, vault.h, json.c, json.h,
-   tools.c, tools.h, crypto.c, crypto.h, session.c, session.h, nfc.c, nfc.h, nfc_tables.h, selftest.c, selftest.h
+   tools.c, tools.h, crypto.c, crypto.h, crypto_pq.c, crypto_pq.h, wordlist_eff.h, common_passwords.h, session.c, session.h, nfc.c, nfc.h, nfc_tables.h, selftest.c, selftest.h
    (selftest.c takes test/golden/ and test/match_cases.tsv in with #embed); ios/Assets.xcassets and
    ios/PrivacyInfo.xcprivacy.
 4. Info.plist File = ios/App/Info.plist (Generate Info.plist File = No); Code Signing Entitlements =
@@ -56,7 +56,7 @@ Face ID in the Simulator: Features > Face ID > Enrolled, then Matching Face.
 
 The command `vault` and Firefox's helper (cli.c, in the top folder) build on a Mac as on Linux, without -static:
 
-    cc -std=c2x -D_DARWIN_C_SOURCE -O2 -ffp-contract=off -Wall -Wextra cli.c vault.c json.c tools.c crypto.c session.c nfc.c selftest.c -o vault
+    cc -std=c2x -D_DARWIN_C_SOURCE -O2 -ffp-contract=off -Wall -Wextra -pthread cli.c vault.c json.c tools.c crypto.c crypto_pq.c session.c nfc.c selftest.c -o vault
 
 Without a vault-data folder beside it, its vault is Library/Application Support/vault/passwords.vault in the home
 directory. `./vault firefox` writes Firefox's helper file to Library/Application Support/Mozilla/NativeMessagingHosts/

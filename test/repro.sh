@@ -29,7 +29,7 @@ for f in $files; do
     if cmp -s "$work/a/$f" "$work/b/$f"; then n=$((n + 1)); else echo "repro FAIL $f differs between two clean builds on $host"; bad=1; fi
     if grep -q -a -F -e "$HOME/" -e "$root" "$work/a/$f"; then echo "repro FAIL $f names a folder of this computer (the home folder or the tree)"; bad=1; fi
 done
-# SPEC row 12: the packages as an attacker reads them (manifest, code, ELF hardening, the extension's openings)
+# Package check: the packages as an attacker reads them (manifest, code, ELF hardening, the extension's openings)
 mkdir -p "$work/xpi" && (cd "$work/xpi" && unzip -q "$work/a/build/upload/vault-$ext.xpi")
 sh test/package_check.sh "$work/a/build/android/vault-unsigned.apk" "$work/a/build/vault" "$work/a/build/vault-gui" "$work/xpi" || bad=1
 [ $bad = 0 ] || exit 1

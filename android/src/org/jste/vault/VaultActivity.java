@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.print.PageRange;
@@ -62,7 +63,8 @@ import org.json.JSONObject;
 
 /** The vault on a phone: make one or bring a vault file in, unlock, find, show, copy, edit, generate, and move the file. */
 public final class VaultActivity extends Activity {
-    private static final int OPEN = 1, IMPORT = 2, MERGE = 3, SAVE_COPY = 4, EXPORT = 5, CHECK_COPY = 6;
+    private static final int OPEN = 1, IMPORT = 2, MERGE = 3, SAVE_COPY = 4, EXPORT = 5, CHECK_COPY = 6,
+        PICK_KEYFILE = 7, PICK_MAKE_KEYFILE = 8, MAKE_KEYFILE = 9;
     private volatile String exportMaster;   // the master password given for an export, until the place is chosen
     private WebView printing;               // the recovery page while Android's print service lays it out
     /** While fingerprint unlock is on, the master password is asked instead every this many days, so it stays known
@@ -91,6 +93,11 @@ public final class VaultActivity extends Activity {
     private final Map<String, EditText> inputs = new LinkedHashMap<>();
     private Runnable ticker;
     private Items items;
+    private int vaultFormat;
+    private boolean hasKeyfile;
+    private String keyfileLabel = "";
+    private TextView keyfileNote;
+    private TextView pqBadge;
 
     private interface Done { void with(JSONObject reply); }
     private interface Got { void with(String text); }
@@ -100,6 +107,7 @@ public final class VaultActivity extends Activity {
         Native.open(this);
         Native.secure(this);
         blank(new File(getCacheDir(), "export.json"));   // a plain-text export a kill left behind mid-way
+        blank(keyfileTmp());                             // a keyfile copy a kill left behind mid-way
         root = new FrameLayout(this);
         root.setBackgroundColor(Ui.BACKGROUND);
         Ui.clearOfBars(root);
@@ -110,7 +118,7 @@ public final class VaultActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         Native.secure(this);
-        boolean open = screen.equals("main") || screen.equals("item") || screen.equals("edit") || screen.equals("generator");
+        boolean open = screen.equals("main") || screen.equals("item") || screen.equals("edit") || screen.equals("generator") || screen.equals("audit");
         if (open && !Native.unlocked()) showLocked("Locked after 15 minutes without use.");
         else if (screen.equals("locked") && Native.unlocked()) showMain();   // unlocked meanwhile, from an autofill entry
         else if (screen.equals("main")) load();   // autofill may have saved a login meanwhile
@@ -118,13 +126,14 @@ public final class VaultActivity extends Activity {
 
     @Override protected void onDestroy() {
         stopTicker();
+        blank(keyfileTmp());
         work.shutdown();
         super.onDestroy();
     }
 
     @Override public void onBackPressed() {
         switch (screen) {
-            case "item": case "generator": showMain(); break;
+            case "item": case "generator": case "audit": showMain(); break;
             case "edit":
                 String id = editing == null ? "" : s(editing, "id");
                 if (id.isEmpty()) showMain(); else showItem(id, null);
@@ -157,8 +166,30 @@ public final class VaultActivity extends Activity {
 
     private static String s(JSONObject o, String key) { return o == null || o.isNull(key) ? "" : o.optString(key); }
 
+    private File keyfileTmp() { return new File(getCacheDir(), "keyfile.tmp"); }
+
+    private void clearKeyfile() {
+        blank(keyfileTmp());
+        keyfileLabel = "";
+        if (keyfileNote != null) {
+            keyfileNote.setText(screen.equals("make") ? "Keyfile: none (optional, 256-bit second factor)" : "Keyfile: none (optional)");
+            keyfileNote.setTextColor(Ui.SECONDARY);
+        }
+    }
+
+    private static String shortName(Uri uri) {
+        String seg = uri == null ? null : uri.getLastPathSegment();
+        if (seg == null || seg.isEmpty()) return "keyfile";
+        int cut = Math.max(seg.lastIndexOf('/'), seg.lastIndexOf(':'));
+        String out = cut >= 0 && cut + 1 < seg.length() ? seg.substring(cut + 1) : seg;
+        return out.isEmpty() ? "keyfile" : out;
+    }
+
     private void show(String name, View content) {
         stopTicker();
+        if (!name.equals("make")) oneStop(null, null);   // a made password goes with its screen (row 17)
+        if (!name.equals("locked") && !name.equals("make")) { blank(keyfileTmp()); keyfileLabel = ""; keyfileNote = null; }
+        if (!name.equals("main")) pqBadge = null;
         screen = name;
         root.removeAllViews();
         root.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -266,7 +297,12 @@ public final class VaultActivity extends Activity {
         off(() -> Native.call("status"), r -> {
             if (!r.optBoolean("exists")) showStart();
             else if (!r.optBoolean("unlocked")) showLocked(null);
-            else showMain();
+            else {
+                vaultFormat = r.optInt("format", 0);
+                hasCode = r.optBoolean("hasCode");
+                hasKeyfile = r.optBoolean("hasKeyfile");
+                showMain();
+            }
         });
     }
 
@@ -284,33 +320,121 @@ public final class VaultActivity extends Activity {
         show("start", scroll(c));
     }
 
-    private void showMake() {
+    /** The first setup's "Make one for me": MakeOne holds it; no clipboard on this screen. */
+    private final MakeOne one = new MakeOne();
+    private Runnable oneTick;
+
+    /** A field as MakeOne sees it; emptied by writing over what it held first, then clearing. */
+    private static MakeOne.Box box(EditText e) {
+        return new MakeOne.Box() {
+            public CharSequence get() { return e.getText(); }
+            public void set(CharSequence s) {
+                Editable t = e.getText();
+                if (s.length() == 0) { char[] blank = new char[t.length()]; Arrays.fill(blank, ' '); t.replace(0, t.length(), new String(blank)); t.clear(); }
+                else e.setText(s);
+            }
+        };
+    }
+
+    private void oneStop(EditText a, EditText b) {
+        if (oneTick != null) ui.removeCallbacks(oneTick);
+        oneTick = null;
+        one.forget(a == null ? null : box(a), b == null ? null : box(b), false);
+    }
+
+    /** The time ran out: nothing on the screen but Resume, which makes a new one. */
+    private void showResume() {
+        LinearLayout c = Ui.column(this, 16);
+        c.addView(Ui.button(this, "Resume", v -> showMake(true)), Ui.gap(this, 48));
+        show("make-resume", c);
+    }
+
+    private void showMake() { showMake(false); }
+
+    private void showMake(boolean makeOne) {
+        oneStop(null, null);
         LinearLayout c = Ui.column(this, 16);
         c.addView(Ui.title(this, "A new vault"));
-        c.addView(Ui.text(this, "Its master password is the way in. Once it is made, a recovery code (Menu) can be a second way in "
-            + "for a forgotten one.", 15, Ui.SECONDARY));
+        c.addView(Ui.text(this, "Its master password is the way in: at least 12 characters. Once it is made, a recovery code (Menu) "
+            + "can be a second way in for a forgotten one.", 15, Ui.SECONDARY));
         EditText a = Ui.field(this, "Master password", Ui.PASSWORD), b = Ui.field(this, "Again", Ui.PASSWORD);
         c.addView(Ui.keyboardLine(this), Ui.gap(this, 16));
         c.addView(a, Ui.gap(this, 16));
         c.addView(b, Ui.gap(this, 8));
+        Button make = Ui.button(this, "Make one for me", null), kind = Ui.button(this, "20 characters instead", null),
+               use = Ui.button(this, "Use this password", null);
+        TextView made = Ui.mono(this, "", 22, Ui.TEXT), said = Ui.text(this, "", 14, Ui.SECONDARY),
+                 remind = Ui.text(this, "Write it down or keep it in another password manager now: it is the only way in besides "
+                     + "the recovery code.", 15, Ui.WARNING);
+        made.setTextIsSelectable(false);
+        Runnable shown = () -> {
+            boolean has = one.has();
+            made.setText(has ? one.shown() : "");
+            said.setText(has ? one.said : "");
+            for (View x : new View[] {made, said, remind, use}) x.setVisibility(has ? View.VISIBLE : View.GONE);
+            make.setText(has ? "Another" : "Make one for me");
+            kind.setText(one.characters ? "8 words instead" : "20 characters instead");
+        };
+        Runnable fresh = () -> {
+            if (!one.make(chars -> {
+                JSONObject r = Native.call("suggest", "characters", chars);
+                return r.optBoolean("ok") ? new String[] {s(r, "password"), s(r, "said")} : null;
+            }, SystemClock.elapsedRealtime(), box(a), box(b))) say("No password could be made: type one of your own.", Ui.ERROR);
+            shown.run();
+            if (oneTick != null) ui.removeCallbacks(oneTick);
+            oneTick = new Runnable() {   // elapsedRealtime counts sleep: a phone left asleep with it shown wipes it on waking
+                public void run() {
+                    if (one.tick(SystemClock.elapsedRealtime(), box(a), box(b))) { made.setText(""); oneTick = null; showResume(); }
+                    else if (one.has()) ui.postDelayed(this, 1000);
+                }
+            };
+            ui.postDelayed(oneTick, 1000);
+        };
+        make.setOnClickListener(v -> fresh.run());
+        kind.setOnClickListener(v -> { one.characters = !one.characters; fresh.run(); });
+        use.setOnClickListener(v -> one.use(box(a), box(b)));   // the two fields only: Make below makes the vault
+        c.addView(make, Ui.gap(this, 12));
+        c.addView(kind, Ui.gap(this, 8));
+        c.addView(made, Ui.gap(this, 12));
+        c.addView(said, Ui.gap(this, 4));
+        c.addView(remind, Ui.gap(this, 8));
+        c.addView(use, Ui.gap(this, 8));
+        shown.run();
+        blank(keyfileTmp());
+        keyfileLabel = "";
+        keyfileNote = Ui.text(this, "Keyfile: none (optional, 256-bit second factor)", 13, Ui.SECONDARY);
+        c.addView(keyfileNote, Ui.gap(this, 10));
+        LinearLayout kfRow = Ui.row(this);
+        kfRow.addView(Ui.button(this, "Attach keyfile", v -> pick(PICK_MAKE_KEYFILE)));
+        kfRow.addView(Ui.button(this, "Clear", v -> clearKeyfile()), Ui.beside(this));
+        c.addView(kfRow, Ui.gap(this, 6));
         Button go = Ui.button(this, "Make", null);
         go.setOnClickListener(v -> {
             String p = a.getText().toString(), q = b.getText().toString();
             if (p.isEmpty()) { say("Type a master password.", Ui.ERROR); return; }
             if (!p.equals(q)) { say("The two do not match.", Ui.ERROR); return; }
+            oneStop(a, b);
+            made.setText("");
             a.setText("");
             b.setText("");
             go.setEnabled(false);
             say("Making the vault (a few seconds)…", Ui.SECONDARY);
-            off(() -> Native.call("create", "password", p), r -> {
+            final String kfPath = keyfileTmp().exists() ? keyfileTmp().getPath() : null;
+            off(() -> Native.call("create", "password", p, "keyfile", kfPath), r -> {
                 go.setEnabled(true);
-                if (r.optBoolean("ok")) showSetupCopy(); else say(s(r, "error"), Ui.ERROR);
+                if (r.optBoolean("ok")) {
+                    blank(keyfileTmp());
+                    vaultFormat = 4;
+                    hasKeyfile = kfPath != null;
+                    showSetupCopy();
+                } else say(s(r, "error"), Ui.ERROR);
             });
         });
         c.addView(go, Ui.gap(this, 12));
         c.addView(statusLine());
         show("make", scroll(c));
         a.requestFocus();
+        if (makeOne) fresh.run();
     }
 
     /** Setup's last step: a copy elsewhere offered at once; not now is fine (the banner says when one is due). */
@@ -331,6 +455,9 @@ public final class VaultActivity extends Activity {
     private void showLocked(String note) {
         master = null;
         dropPrint();
+        Clip.clearNow(this);
+        blank(keyfileTmp());
+        keyfileLabel = "";
         LinearLayout c = Ui.column(this, 16);
         c.addView(Ui.title(this, "Vault is locked"));
         EditText pw = Ui.field(this, "Master password", Ui.PASSWORD);
@@ -342,11 +469,15 @@ public final class VaultActivity extends Activity {
             pw.setText("");
             go.setEnabled(false);
             say("Opening…", Ui.SECONDARY);
-            off(() -> Native.call("unlock", "password", p), r -> {
+            final String kfPath = keyfileTmp().exists() ? keyfileTmp().getPath() : null;
+            off(() -> Native.call("unlock", "password", p, "keyfile", kfPath), r -> {
                 go.setEnabled(true);
                 if (!r.optBoolean("ok")) { say(s(r, "error"), Ui.ERROR); pw.requestFocus(); return; }
+                blank(keyfileTmp());
                 getSharedPreferences("vault", 0).edit().putLong("practiced", System.currentTimeMillis()).apply();
+                vaultFormat = r.optInt("format", 0);
                 hasCode = r.optBoolean("hasCode");
+                hasKeyfile = r.optBoolean("hasKeyfile");
                 afterUnlock(r, null);
             });
         };
@@ -354,6 +485,12 @@ public final class VaultActivity extends Activity {
         pw.setOnEditorActionListener((v, id, e) -> { unlock.run(); return true; });
         c.addView(Ui.keyboardLine(this), Ui.gap(this, 8));
         c.addView(pw, Ui.gap(this, 8));
+        keyfileNote = Ui.text(this, "Keyfile: none (optional)", 13, Ui.SECONDARY);
+        c.addView(keyfileNote, Ui.gap(this, 8));
+        LinearLayout kfRow = Ui.row(this);
+        kfRow.addView(Ui.button(this, "Attach keyfile", v -> pick(PICK_KEYFILE)));
+        kfRow.addView(Ui.button(this, "Clear", v -> clearKeyfile()), Ui.beside(this));
+        c.addView(kfRow, Ui.gap(this, 6));
         c.addView(go, Ui.gap(this, 12));
         boolean finger = Bio.on(this) && Bio.can(this);
         boolean practice = finger && practiceDue();
@@ -367,7 +504,7 @@ public final class VaultActivity extends Activity {
         c.addView(Ui.text(this, Native.file(this).getPath(), 12, Ui.SECONDARY), Ui.gap(this, 24));
         show("locked", scroll(c));
         // What the open vault left in Java strings (the master password typed, a password shown): Java cannot wipe them,
-        // so they are collected now, the old screen gone, not when memory runs short (SPEC row 11: found after a lock).
+        // so they are collected now, the old screen gone, not when memory runs short.
         c.post(() -> Runtime.getRuntime().gc());
         pw.requestFocus();
         if (finger && !practice) fingerprint();
@@ -395,7 +532,9 @@ public final class VaultActivity extends Activity {
             say("Opening…", Ui.SECONDARY);
             off(() -> Native.call("unlock", "key", hex), r -> {
                 if (r.optBoolean("ok")) {
+                    vaultFormat = r.optInt("format", 0);
                     hasCode = r.optBoolean("hasCode");
+                    hasKeyfile = r.optBoolean("hasKeyfile");
                     afterUnlock(r, practiceDue() ? "The master password was not practiced: if it is not remembered, change it now "
                         + "(menu), while the fingerprint still opens the vault." : null);
                     return;
@@ -452,6 +591,13 @@ public final class VaultActivity extends Activity {
         top.addView(search, Ui.fill());
         top.addView(Ui.button(this, "Menu", v -> menu()), Ui.beside(this));
         c.addView(top);
+        LinearLayout meta = Ui.row(this);
+        pqBadge = Ui.text(this, "", 12, Ui.SECONDARY);
+        Ui.ellipsize(pqBadge);
+        updateBadge();
+        meta.addView(pqBadge, Ui.fill());
+        meta.addView(Ui.button(this, "Health", v -> showAudit()), Ui.beside(this));
+        c.addView(meta, Ui.gap(this, 6));
         HorizontalScrollView strip = new HorizontalScrollView(this);
         strip.setHorizontalScrollBarEnabled(false);
         strip.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -487,7 +633,33 @@ public final class VaultActivity extends Activity {
             }
         });
         show("main", c);
+        if (vaultFormat == 0) off(() -> Native.call("status"), r -> {
+            if (r.optBoolean("ok") && r.optBoolean("unlocked")) {
+                vaultFormat = r.optInt("format", 0);
+                hasCode = r.optBoolean("hasCode");
+                hasKeyfile = r.optBoolean("hasKeyfile");
+                updateBadge();
+            }
+        });
         load();
+    }
+
+    private void updateBadge() {
+        if (pqBadge == null) return;
+        String kf = hasKeyfile ? " · Keyfile" : "";
+        if (vaultFormat >= 4 && hasCode) {
+            pqBadge.setText("● Format " + vaultFormat + " · PQ recovery" + kf);
+            pqBadge.setTextColor(Ui.SUCCESS);
+        } else if (vaultFormat >= 4) {
+            pqBadge.setText("○ Format " + vaultFormat + " · No recovery code" + kf);
+            pqBadge.setTextColor(Ui.SECONDARY);
+        } else if (vaultFormat > 0) {
+            pqBadge.setText("▲ Legacy format " + vaultFormat + kf);
+            pqBadge.setTextColor(Ui.WARNING);
+        } else {
+            pqBadge.setText("○ Vault open" + kf);
+            pqBadge.setTextColor(Ui.SECONDARY);
+        }
     }
 
     private void load() {
@@ -547,6 +719,8 @@ public final class VaultActivity extends Activity {
         String[] kinds = {"New login", "New note", "New card", "New identity"};
         for (int i = 0; i < kinds.length; i++) { int type = i + 1; names.add(kinds[i]); actions.add(() -> showEdit(null, type)); }
         names.add("Password generator"); actions.add(this::showGenerator);
+        names.add("Password health audit"); actions.add(this::showAudit);
+        names.add("Make a 256-bit keyfile"); actions.add(() -> create(MAKE_KEYFILE, "vault.key", "application/octet-stream"));
         names.add("Import from Bitwarden or another manager"); actions.add(() -> pick(IMPORT));
         names.add("Bring in another vault file (merge)"); actions.add(() -> pick(MERGE));
         names.add("Save a copy elsewhere (a computer, a cloud drive, an SD card)");
@@ -574,8 +748,77 @@ public final class VaultActivity extends Activity {
         names.add("Check the vault file"); actions.add(() -> off(() -> Native.call("check"), r -> dialog(new AlertDialog.Builder(this)
             .setTitle("The vault file").setMessage(s(r, "report").isEmpty() ? s(r, "error") : s(r, "report")).setPositiveButton("OK", null))));
         names.add("Self-test (a report to send)"); actions.add(this::showSelftest);
-        names.add("Lock"); actions.add(() -> off(() -> Native.call("lock"), r -> showLocked(null)));
+        names.add("Lock"); actions.add(() -> { Clip.clearNow(this); off(() -> Native.call("lock"), r -> showLocked(null)); });
         dialog(new AlertDialog.Builder(this).setItems(names.toArray(new String[0]), (d, which) -> actions.get(which).run()));
+    }
+
+    // ---- offline password health audit (zero passwords shown or logged) ----
+
+    private void showAudit() {
+        LinearLayout c = Ui.column(this, 16);
+        c.addView(Ui.title(this, "Password health"));
+        TextView head = Ui.text(this, "Checking logins offline…", 15, Ui.SECONDARY);
+        c.addView(head, Ui.gap(this, 4));
+        LinearLayout list = Ui.column(this, 0);
+        c.addView(list, Ui.gap(this, 10));
+        LinearLayout actions = Ui.row(this);
+        actions.addView(Ui.button(this, "Refresh", v -> showAudit()));
+        actions.addView(Ui.button(this, "Close", v -> showMain()), Ui.beside(this));
+        c.addView(actions, Ui.gap(this, 16));
+        c.addView(statusLine());
+        show("audit", scroll(c));
+        off(() -> Native.call("audit"), r -> {
+            if (!screen.equals("audit") || failed(r)) return;
+            JSONObject a = r.optJSONObject("audit");
+            if (a == null) { head.setText("Audit unavailable."); head.setTextColor(Ui.ERROR); return; }
+            int logins = a.optInt("logins"), flagged = a.optInt("flagged"), leaked = a.optInt("leaked"),
+                reused = a.optInt("reused"), weak = a.optInt("weak");
+            if (logins == 0) {
+                head.setText("○ No active logins with passwords yet.");
+                head.setTextColor(Ui.SECONDARY);
+            } else if (flagged == 0) {
+                head.setText("● All " + logins + (logins == 1 ? " login looks strong." : " logins look strong."));
+                head.setTextColor(Ui.SUCCESS);
+            } else {
+                head.setText((leaked > 0 ? "■ " : "▲ ") + flagged + " of " + logins + " logins need attention ("
+                    + leaked + " leaked, " + reused + " reused, " + weak + " weak). Tap any item to update it.");
+                head.setTextColor(leaked > 0 ? Ui.ERROR : Ui.WARNING);
+            }
+            list.removeAllViews();
+            JSONArray f = a.optJSONArray("issues");
+            for (int i = 0; f != null && i < f.length(); i++) {
+                JSONObject it = f.optJSONObject(i);
+                if (it == null) continue;
+                String id = s(it, "id"), nm = s(it, "name"), user = s(it, "username");
+                boolean isLeaked = it.optBoolean("leaked"), isReused = it.optBoolean("reused"),
+                    isShort = it.optBoolean("short"), isRun = it.optBoolean("run");
+                int rc = it.optInt("reuseCount", 1);
+                StringBuilder tags = new StringBuilder();
+                if (isLeaked) tags.append("■ LEAKED");
+                if (isReused) tags.append(tags.length() > 0 ? "  " : "").append("▲ REUSED (").append(rc).append("×)");
+                if (isShort) tags.append(tags.length() > 0 ? "  " : "").append("▲ SHORT");
+                if (isRun) tags.append(tags.length() > 0 ? "  " : "").append("▲ RUN");
+                LinearLayout row = Ui.column(this, 8);
+                row.setBackground(Ui.box(this, Ui.SURFACE, isLeaked ? Ui.ERROR : Ui.BOUNDARY, 1));
+                TextView title = Ui.text(this, nm.isEmpty() ? "(unnamed)" : nm, 16, Ui.TEXT);
+                title.setTypeface(Typeface.DEFAULT_BOLD);
+                row.addView(title);
+                if (!user.isEmpty()) row.addView(Ui.mono(this, user, 12, Ui.SECONDARY), Ui.gap(this, 2));
+                row.addView(Ui.text(this, tags.toString(), 13, isLeaked ? Ui.ERROR : Ui.WARNING), Ui.gap(this, 4));
+                JSONArray peers = it.optJSONArray("reusedWith");
+                if (peers != null && peers.length() > 0) {
+                    StringBuilder ps = new StringBuilder("Reused with: ");
+                    for (int k = 0; k < peers.length(); k++) {
+                        if (k > 0) ps.append(", ");
+                        ps.append(peers.optString(k));
+                    }
+                    row.addView(Ui.text(this, ps.toString(), 12, Ui.SECONDARY), Ui.gap(this, 2));
+                }
+                row.setOnClickListener(v -> showItem(id, null));
+                list.addView(row, Ui.gap(this, 8));
+            }
+            say("Checked offline against embedded top-10k leaked list and cross-login reuse.", Ui.SECONDARY);
+        });
     }
 
     // ---- the self-test ----
@@ -773,12 +1016,32 @@ public final class VaultActivity extends Activity {
         row.addView(v, Ui.fill());
         final String[] code = {s(r, "code")};
         final int[] left = {r.optInt("seconds")};
+        final int[] period = {Math.max(1, r.optInt("period", 30))};
         final boolean[] asking = {false};
         row.addView(Ui.button(this, "Copy", x -> {
             Clip.copy(this, "Code", code[0], true);
             say("Code copied: cleared in " + Clip.SECONDS + " s", Ui.SUCCESS);
         }), Ui.beside(this));
         parent.addView(row, Ui.gap(this, 6));
+        FrameLayout track = new FrameLayout(this);
+        track.setBackgroundColor(Ui.SEPARATOR);
+        View bar = new View(this);
+        bar.setBackgroundColor(Palette.SUCCESS_FILL);
+        track.addView(bar, new FrameLayout.LayoutParams(0, dp(4)));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
+        tp.leftMargin = dp(92);
+        tp.topMargin = dp(4);
+        parent.addView(track, tp);
+        Runnable sizeBar = () -> {
+            int w = track.getWidth();
+            if (w <= 0) return;
+            float frac = Math.max(0f, Math.min(1f, (float) Math.max(left[0], 0) / period[0]));
+            ViewGroup.LayoutParams bp = bar.getLayoutParams();
+            bp.width = Math.max(0, Math.round(w * frac));
+            bar.setLayoutParams(bp);
+            bar.setBackgroundColor(left[0] <= 5 ? Palette.WARNING_FILL : Palette.SUCCESS_FILL);
+        };
+        track.post(sizeBar);
         ticker = new Runnable() {
             @Override public void run() {
                 if (left[0] <= 0 && !asking[0]) {
@@ -786,7 +1049,12 @@ public final class VaultActivity extends Activity {
                     String id = shownId, m = master;
                     off(() -> Native.call("totp", "id", id, "master", m), t -> {
                         asking[0] = false;
-                        if (t.optBoolean("ok")) { code[0] = s(t, "code"); left[0] = t.optInt("seconds"); draw(); }
+                        if (t.optBoolean("ok")) {
+                            code[0] = s(t, "code");
+                            left[0] = t.optInt("seconds");
+                            period[0] = Math.max(1, t.optInt("period", 30));
+                            draw();
+                        }
                     });
                 }
                 draw();
@@ -796,6 +1064,7 @@ public final class VaultActivity extends Activity {
             void draw() {
                 String c = code[0];
                 v.setText((c.length() == 6 ? c.substring(0, 3) + " " + c.substring(3) : c) + "   " + Math.max(left[0], 0) + " s");
+                sizeBar.run();
             }
         };
     }
@@ -1083,6 +1352,43 @@ public final class VaultActivity extends Activity {
                     blank(t);
                 }
             }, r -> { if (!failed(r)) say(s(r, "message"), Ui.WARNING); }); break;
+            case PICK_KEYFILE:
+            case PICK_MAKE_KEYFILE: {
+                final String label = shortName(uri);
+                off(() -> {
+                    byte[] bytes = read(uri, 16 << 20);
+                    if (bytes.length == 0) return Native.failure("Keyfile is empty.");
+                    File t = keyfileTmp();
+                    try (FileOutputStream out = new FileOutputStream(t)) {
+                        out.write(bytes);
+                        out.getFD().sync();
+                    } finally {
+                        Arrays.fill(bytes, (byte) 0);
+                    }
+                    return done(label + " (" + bytes.length + " B)");
+                }, r -> {
+                    if (failed(r)) { clearKeyfile(); return; }
+                    keyfileLabel = s(r, "message");
+                    if (keyfileNote != null) {
+                        keyfileNote.setText("● Keyfile attached: " + keyfileLabel);
+                        keyfileNote.setTextColor(Ui.SUCCESS);
+                    }
+                    say("Keyfile attached.", Ui.SUCCESS);
+                });
+                break;
+            }
+            case MAKE_KEYFILE: off(() -> {
+                File t = new File(getCacheDir(), "new-keyfile.tmp");
+                blank(t);
+                try {
+                    JSONObject r = Native.call("makekeyfile", "path", t.getPath());
+                    if (!r.optBoolean("ok")) return r;
+                    try (InputStream in = new FileInputStream(t); OutputStream out = getContentResolver().openOutputStream(uri, "wt")) { copy(in, out); }
+                    return done("Saved 256-bit keyfile. Keep a backup copy alongside your vault.");
+                } finally {
+                    blank(t);
+                }
+            }, r -> { if (!failed(r)) say(s(r, "message"), Ui.SUCCESS); }); break;
             default: break;
         }
     }
@@ -1182,12 +1488,11 @@ public final class VaultActivity extends Activity {
         }
     }
 
-    /** On this phone's own storage (its Downloads, or its shared storage), not elsewhere. */
+    /** On this phone's own storage, not elsewhere: decided by its provider (Places). */
     private static boolean onThisPhone(Uri uri) {
-        String a = String.valueOf(uri.getAuthority());
-        if (a.equals("com.android.providers.downloads.documents")) return true;
-        if (!a.equals("com.android.externalstorage.documents")) return false;
-        try { return DocumentsContract.getDocumentId(uri).startsWith("primary:"); } catch (IllegalArgumentException e) { return false; }
+        String id;
+        try { id = DocumentsContract.getDocumentId(uri); } catch (IllegalArgumentException e) { id = null; }
+        return Places.onThisPhone(uri.getAuthority(), id);
     }
 
     /** A copy someone kept, read with the open vault's key from a copy of it here (nothing is written to theirs); Merge it
@@ -1233,13 +1538,15 @@ public final class VaultActivity extends Activity {
                         + "It takes effect when you tap Written down. If the master password is forgotten: on the lock screen, "
                         + "\"Forgot it? Open with the recovery code\", this code, then a new master password."
                         + (had ? "\n\nThe code made before then opens only backups made before."
-                        : "\n\nFrom then on, this vault opens only in Vault 0.5.0 or later (0.4.4 to 0.4.6 leave it as it is; "
-                        + "0.4.3 and before would take it for damage)."))
+                        : "\n\nThis 256-bit post-quantum (ML-KEM-1024) recovery code keeps working across master password changes "
+                        + "(format 4, Vault 0.8.0 or later)."))
                     .setPositiveButton("Written down", (d, w) -> {   // only now in force: the code held so far works until this
                         say("Putting the code in force…", Ui.SECONDARY);
                         off(() -> Native.call("keepcode"), k -> {
                             if (failed(k)) return;
                             hasCode = true;
+                            vaultFormat = 4;
+                            updateBadge();
                             say(k.has("note") ? s(k, "note") : "The new recovery code is in force.", k.has("note") ? Ui.WARNING : Ui.SUCCESS);
                         });
                     })
@@ -1313,7 +1620,9 @@ public final class VaultActivity extends Activity {
             say("Opening…", Ui.SECONDARY);
             off(() -> Native.call("unlock", "code", text), r -> {
                 if (failed(r)) return;
+                vaultFormat = r.optInt("format", 0);
                 hasCode = r.optBoolean("hasCode");
+                hasKeyfile = r.optBoolean("hasKeyfile");
                 newMaster();
             });
         }).setNegativeButton("Cancel", null));

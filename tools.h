@@ -6,8 +6,8 @@
 #include "vault.h"
 
 /* Passwords. A random one: length 5..128 from the classes chosen, at least min_numbers digits and min_special of
-   !@#$%^&*, ambiguous characters (I l O 0 1) left out on request. A passphrase: words pronounceable letters
-   (consonant, vowel, consonant, vowel, consonant; 16.4 bits each: no word list to license), joined by separator,
+   !@#$%^&*, ambiguous characters (I l O 0 1) left out on request. A passphrase: real English words drawn uniformly
+   from the EFF Large Wordlist (7,776 words, 12.92 bits each, CC-BY-3.0; LICENSE-WORDLISTS), joined by separator,
    optionally capitalised and with one digit added. Bits is the entropy as generated. False only when the system has no
    random bytes, or no class is chosen. */
 typedef struct {
@@ -20,6 +20,13 @@ typedef struct {
 } GenOptions;
 extern const GenOptions GEN_DEFAULT;   /* 20 characters from all four classes, at least one digit and one special */
 bool generate(const GenOptions *o, char *out, size_t size, double *bits);
+/* A master password made for the first setup, the one generator every front end shows: 8 EFF words with
+   a number (~110 bits; '-' between, capitalised), or with characters 20 random characters (GEN_DEFAULT, ~122 bits). It
+   meets vault_password_ok by construction (at least 32 or 20 characters; tested on 1,000 draws of each). said: its
+   bits and, in words, the time one 4070-class card would need on average at 200 guesses a second (THREATS.md's
+   ESTIMATE). Bits as generate gives. Never written anywhere by the core. False only without random bytes. */
+enum { MASTER_WORDS = 8, MASTER_CHARACTERS = 20, MASTER_CARD_GUESSES = 200 };
+bool master_generate(bool characters, char *out, size_t size, double *bits, char *said, size_t said_size);
 
 /* An authenticator code now (time t) from a secret as Bitwarden stores it: plain base32, otpauth://totp/...?secret=
    with algorithm, digits and period, or steam://. The code, and the seconds it stays valid. */

@@ -6,7 +6,9 @@
 #include "tools.h"
 #include "session.h"
 #include "crypto.h"
+#include "crypto_pq.h"
 #include "selftest.h"
+#include "wordlist_eff.h"
 #include <dirent.h>
 #include <errno.h>
 #include <ftw.h>
@@ -286,14 +288,14 @@ static void password_cases(void)
     add_login(&v, "Bank", "me", "1234", "https://bank.test");
     char error[300];
     CHECK(vault_save(&v, error, sizeof error), "save");
-    CHECK(vault_change_password(&v, "new master", 10, TEST_KIB, error, sizeof error), "change: %s", error);
+    CHECK(vault_change_password(&v, "new master made up", 18, TEST_KIB, error, sizeof error), "change: %s", error);
     vault_close(&v);
     CHECK(!vault_open(&v, path, PW, strlen(PW), error, sizeof error), "the old password does not open it");
-    CHECK(vault_open(&v, path, "new master", 10, error, sizeof error) && find_item(&v, "Bank", NULL), "the new one does: %s", error);
+    CHECK(vault_open(&v, path, "new master made up", 18, error, sizeof error) && find_item(&v, "Bank", NULL), "the new one does: %s", error);
     vault_close(&v);
 #ifndef __wasi__
     if (geteuid() != 0) {   /* a folder its owner cannot read: renames into it work, flushing it does not */
-        CHECK(vault_open(&v, path, "new master", 10, error, sizeof error), "open: %s", error);
+        CHECK(vault_open(&v, path, "new master made up", 18, error, sizeof error), "open: %s", error);
         chmod(dir, 0300);
         bool said = vault_change_password(&v, "third master", 12, TEST_KIB, error, sizeof error);
         chmod(dir, 0700);
@@ -303,13 +305,13 @@ static void password_cases(void)
         vault_close(&v);
         CHECK(vault_open(&v, path, "third master", 12, error, sizeof error) && find_item(&v, "After", NULL), "the new password opens it, with the later item: %s", error);
         vault_close(&v);
-        CHECK(vault_open(&v, path, "third master", 12, error, sizeof error) && vault_change_password(&v, "new master", 10, TEST_KIB, error, sizeof error), "back: %s", error);
+        CHECK(vault_open(&v, path, "third master", 12, error, sizeof error) && vault_change_password(&v, "new master made up", 18, TEST_KIB, error, sizeof error), "back: %s", error);
         vault_close(&v);
     }
 #endif
     /* a damaged vault whose newest backup has the new password and older ones the old: still opens with the new */
     flip(path, 140);
-    CHECK(vault_open(&v, path, "new master", 10, error, sizeof error) && find_item(&v, "Bank", NULL), "recovered after a change: %s", error);
+    CHECK(vault_open(&v, path, "new master made up", 18, error, sizeof error) && find_item(&v, "Bank", NULL), "recovered after a change: %s", error);
     vault_close(&v);
 }
 
@@ -466,7 +468,7 @@ static void generator_cases(void)
     generate(&o, out, sizeof out, &bits);
     int digits = 0, dashes = 0;
     for (char *p = out; *p; p++) { digits += *p >= '0' && *p <= '9'; dashes += *p == '-'; }
-    CHECK(dashes == 4 && digits == 1 && strlen(out) == 30 && bits > 80, "passphrase %s (%.1f bits)", out, bits);
+    CHECK(dashes == 4 && digits == 1 && strlen(out) >= 18 && bits > 70 && bits < 72, "passphrase %s (%.1f bits)", out, bits);
     o = GEN_DEFAULT; o.upper = o.lower = o.digits = o.special = false;
     CHECK(!generate(&o, out, sizeof out, NULL), "no class, no password");
 }
@@ -601,10 +603,10 @@ static void kept_key_cases(void)
     memcpy(other, key, sizeof other);
     other[5] ^= 1;
     CHECK(!vault_open_key(&x, path, other, error, sizeof error) && strstr(error, "no longer opens"), "kept key: a changed key is refused: %s", error);
-    CHECK(vault_change_password(&w, "another one", 11, TEST_KIB, error, sizeof error), "kept: new master password: %s", error);
+    CHECK(vault_change_password(&w, "another one made up", 19, TEST_KIB, error, sizeof error), "kept: new master password: %s", error);
     vault_close(&w);
     CHECK(!vault_open_key(&x, path, key, error, sizeof error) && strstr(error, "no longer opens"), "kept key: refused after a password change: %s", error);
-    CHECK(vault_open(&x, path, "another one", 11, error, sizeof error) && find_item(&x, "After", NULL), "kept: the new password opens it: %s", error);
+    CHECK(vault_open(&x, path, "another one made up", 19, error, sizeof error) && find_item(&x, "After", NULL), "kept: the new password opens it: %s", error);
     vault_close(&x);
 }
 
@@ -809,7 +811,7 @@ static void encoding_cases(void)
     arena_wipe(&a);
     fresh_folder("long");
     static char pw[5000];
-    memset(pw, 'x', sizeof pw - 1);
+    for (size_t i = 0; i < sizeof pw - 1; i++) pw[i] = "xq7z"[i % 4];   /* no run: the minimum passes it (row 16) */
     CHECK(!vault_create_with(&v, path, pw, VAULT_PASSWORD_MAX + 1, TEST_KIB, error, sizeof error) && strstr(error, "at most"),
           "encoding: a master password over %d bytes is refused when made: %s", VAULT_PASSWORD_MAX, error);
     CHECK(vault_create_with(&v, path, pw, VAULT_PASSWORD_MAX, TEST_KIB, error, sizeof error), "encoding: one of %d bytes is taken: %s",
@@ -865,7 +867,8 @@ static void version_cases(void)
 static void unicode_cases(void)
 {
     fresh_folder("unicode");
-    const char composed[] = "caf\xc3\xa9 cr\xc3\xa8me", decomposed[] = "cafe\xcc\x81 cre\xcc\x80me", bytes[] = "\xff\xfe not text";
+    const char composed[] = "caf\xc3\xa9 cr\xc3\xa8me au lait", decomposed[] = "cafe\xcc\x81 cre\xcc\x80me au lait",
+               bytes[] = "\xff\xfe not text at all";
     char error[300];
     Vault v;
     CHECK(vault_create_with(&v, path, decomposed, strlen(decomposed), TEST_KIB, error, sizeof error), "create decomposed: %s", error);
@@ -875,7 +878,7 @@ static void unicode_cases(void)
     vault_close(&v);
     CHECK(vault_open(&v, path, decomposed, strlen(decomposed), error, sizeof error), "keyed in NFC: and decomposed: %s", error);
     vault_close(&v);
-    CHECK(!vault_open(&v, path, "cafe creme", 10, error, sizeof error) && strstr(error, "Wrong"), "keyed in NFC: other letters refused");
+    CHECK(!vault_open(&v, path, "cafe creme au lait", 18, error, sizeof error) && strstr(error, "Wrong"), "keyed in NFC: other letters refused");
     fresh_folder("unicode-bytes");
     CHECK(vault_create_with(&v, path, bytes, strlen(bytes), TEST_KIB, error, sizeof error), "create from bytes: %s", error);
     vault_close(&v);
@@ -1041,8 +1044,8 @@ static void refusal_cases(void)
         {"refuse-newer", "format this program does not read", 6, {'3'}, 1, true},
         {"refuse-v10", "format this program does not read", 6, {'1', '0', '\n'}, 3, false},   /* "vaultv10": its number read whole */
         {"refuse-v0", "format this program does not read", 6, {'0'}, 1, true},
-        {"refuse-lanes", "out of range", 16, {0, 0, 0, 0}, 4, true},
-        {"refuse-memory", "out of range", 8, {0, 0, 0, 0x7f}, 4, true},
+        {"refuse-lanes", "out of range", 76, {0, 0, 0, 0}, 4, true},
+        {"refuse-memory", "out of range", 68, {0, 0, 0, 0x7f}, 4, true},
     };
     for (size_t k = 0; k < sizeof kinds / sizeof *kinds; k++) {
         fresh_folder(kinds[k].name);
@@ -1132,8 +1135,8 @@ static void refusal_cases(void)
     uint8_t *f;
     size_t size;
     if (slurp(path, &f, &size)) {
-        f[110] ^= 1;
-        put64(f + 52, g + 10);
+        f[200] ^= 1;
+        put64(f + 8, g + 10);
         sha256(f, size - 32, f + size - 32);
         spill(path, f, size);
     }
@@ -1489,11 +1492,11 @@ static void code_cases(void)
     snprintf(format1_backup, sizeof format1_backup, "%s.backups", path);
     const size_t format1_backups = count_files(format1_backup, ".vault");
     CHECK(make_code(&v, NULL, TEST_KIB, text, error, sizeof error) && vault_has_code(&v), "code: made: %s", error);
-    CHECK(strlen(text) == 39 && text[4] == '-' && text[34] == '-', "code: eight groups of four: %s", text);
+    CHECK(strlen(text) == 69 && text[4] == '-' && text[64] == '-', "code: fourteen groups of four (256-bit PQ): %s", text);
     vault_close(&v);
     uint8_t *f = NULL;
     size_t size = 0;
-    CHECK(slurp(path, &f, &size) && size > 8 && !memcmp(f, "vaultv2\n", 8), "code: the file is format 2");
+    CHECK(slurp(path, &f, &size) && size > 8 && !memcmp(f, "vaultv4\n", 8), "code: the file is format 4");
     free(f);
     CHECK(opens_password(PW, error, sizeof error), "code: the master password opens it: %s", error);
     CHECK(opens_code(text, error, sizeof error), "code: the code alone opens it: %s", error);
@@ -1537,17 +1540,17 @@ static void code_cases(void)
     uint8_t key_before[32], key_after[32];
     CHECK(vault_open_code(&v, path, text, error, sizeof error) && v.by_code, "code: opened by it: %s", error);
     if (v.keys) memcpy(key_before, v.keys->data, 32);
-    CHECK(vault_change_password(&v, "new master", 10, TEST_KIB, error, sizeof error) && !v.by_code && !error[0],
+    CHECK(vault_change_password(&v, "new master made up", 18, TEST_KIB, error, sizeof error) && !v.by_code && !error[0],
           "code: a new master password, the code kept: %s", error);
     if (v.keys) memcpy(key_after, v.keys->data, 32);
     CHECK(memcmp(key_before, key_after, 32) && memcmp(key_after, (uint8_t[32]){0}, 32), "code: a new master password gives the vault a new data key");
-    CHECK(vault_verify(&v, "new master", 10) && !vault_verify(&v, PW, strlen(PW)), "code: verify takes the new password");
+    CHECK(vault_verify(&v, "new master made up", 18) && !vault_verify(&v, PW, strlen(PW)), "code: verify takes the new password");
     vault_close(&v);
-    CHECK(opens_password("new master", error, sizeof error) && !opens_password(PW, error, sizeof error), "code: the new password opens it, the old does not");
+    CHECK(opens_password("new master made up", error, sizeof error) && !opens_password(PW, error, sizeof error), "code: the new password opens it, the old does not");
     CHECK(opens_code(text, error, sizeof error), "code: and the code still does: %s", error);
 
     /* a new code: a new data key; the old code stops, the new one and the password open it */
-    CHECK(vault_open(&v, path, "new master", 10, error, sizeof error), "code: open: %s", error);
+    CHECK(vault_open(&v, path, "new master made up", 18, error, sizeof error), "code: open: %s", error);
     if (v.keys) memcpy(key_before, v.keys->data, 32);
     CHECK(make_code(&v, NULL, TEST_KIB, other, error, sizeof error) && strcmp(other, text), "code: a new one: %s", error);
     if (v.keys) memcpy(key_after, v.keys->data, 32);
@@ -1555,7 +1558,7 @@ static void code_cases(void)
     uint8_t key[VAULT_KEY_BYTES];
     vault_key(&v, key);
     vault_close(&v);
-    CHECK(!opens_code(text, error, sizeof error) && opens_code(other, error, sizeof error) && opens_password("new master", error, sizeof error),
+    CHECK(!opens_code(text, error, sizeof error) && opens_code(other, error, sizeof error) && opens_password("new master made up", error, sizeof error),
           "code: the old code stops, the new one and the password open it");
     CHECK(vault_open_key(&v, path, key, error, sizeof error), "code: a kept key opens format 2 after a new code: %s", error);
     if (v.doc) vault_close(&v);
@@ -1582,49 +1585,55 @@ static void code_cases(void)
     CHECK(!vault_save(&v, error, sizeof error) && strstr(error, "Open the vault first"), "save: a closed vault is refused, not a crash");
     CHECK(opens_code(third, error, sizeof error) && !opens_code(other, error, sizeof error), "code: the third opens it, the second does not");
 
-    /* a new master password made with the password: the code's key is not there, so the code cannot come along: the
-       file is format 1 again, and the change says so */
+    /* format 4: a new master password made with the password rotates the data key AND re-encapsulates to the PQ
+       recovery slot so the printed recovery code survives password changes */
     uint8_t *again = NULL;
     size_t again_size = 0;
     CHECK(vault_open(&v, path, "after recovery", 14, error, sizeof error), "code: open by the password: %s", error);
-    CHECK(vault_change_password(&v, "plain again", 11, TEST_KIB, error, sizeof error) && strstr(error, "no longer opens") &&
-          !vault_has_code(&v) && v.format == 1, "code: a new password made with the password drops the code, said: %s", error);
+    if (v.keys) memcpy(key_before, v.keys->data, 32);
+    CHECK(vault_change_password(&v, "plain again made up", 19, TEST_KIB, error, sizeof error) && !error[0] &&
+          vault_has_code(&v) && v.format == 4, "code: format 4 passwd keeps PQ recovery code: %s", error);
+    if (v.keys) memcpy(key_after, v.keys->data, 32);
+    CHECK(memcmp(key_before, key_after, 32) && memcmp(key_after, (uint8_t[32]){0}, 32), "code: passwd rotates data key while keeping PQ code");
     if (v.doc) vault_close(&v);
-    CHECK(slurp(path, &again, &again_size) && again_size > 8 && !memcmp(again, "vaultv1\n", 8), "code: the file is format 1 again");
+    CHECK(slurp(path, &again, &again_size) && again_size > 8 && !memcmp(again, "vaultv4\n", 8), "code: the file stays format 4");
     free(again);
-    CHECK(!opens_code(third, error, sizeof error) && strstr(error, "Wrong recovery code"), "code: the code does not open it: %s", error);
-    CHECK(opens_password("plain again", error, sizeof error), "code: the new password does: %s", error);
+    CHECK(opens_code(third, error, sizeof error), "code: the PQ recovery code survives a password change: %s", error);
+    CHECK(opens_password("plain again made up", error, sizeof error), "code: the new password does: %s", error);
+    CHECK(!opens_password("after recovery", error, sizeof error), "code: the old password no longer opens it");
     snprintf(format1_backup, sizeof format1_backup, "%s.backups", path);
     CHECK(count_files(format1_backup, ".vault") > format1_backups, "code: its saves are backed up");
 
 #ifndef __wasi__
     if (geteuid() != 0) {   /* the folder flush failing as the code is saved: it is in force, so it is shown and said */
         char flushed[VAULT_CODE_TEXT];
-        CHECK(vault_open(&v, path, "plain again", 11, error, sizeof error), "code flush: open: %s", error);
+        CHECK(vault_open(&v, path, "plain again made up", 19, error, sizeof error), "code flush: open: %s", error);
         chmod(dir, 0300);
         bool made = make_code(&v, NULL, TEST_KIB, flushed, error, sizeof error);
         chmod(dir, 0700);
-        CHECK(made && strlen(flushed) == 39 && strstr(error, "in force"), "code flush: a code whose folder flush fails is shown, in force: %s", error);
+        CHECK(made && strlen(flushed) == 69 && strstr(error, "in force"), "code flush: a code whose folder flush fails is shown, in force: %s", error);
         add_login(&v, "After the flush", "f", "f-1", NULL);
         CHECK(vault_save(&v, error, sizeof error), "code flush: the next save works: %s", error);
         vault_close(&v);
         CHECK(made && opens_code(flushed, error, sizeof error), "code flush: that code opens it: %s", error);
-        /* a new master password whose folder flush fails, after another program made a code: in force, and the
-           code it drops is said */
-        Vault a, b;
-        char other[VAULT_CODE_TEXT];
-        CHECK(vault_open(&a, path, "plain again", 11, error, sizeof error) && vault_open(&b, path, "plain again", 11, error, sizeof error),
-              "passwd flush: both open: %s", error);
-        CHECK(make_code(&b, NULL, TEST_KIB, other, error, sizeof error), "passwd flush: the second makes a code: %s", error);
-        if (b.doc) vault_close(&b);
+        /* a new master password whose folder flush fails, on a legacy format 2 vault: in force, and the legacy code it drops is said */
+        fresh_folder("code-flush-v2");
+        uint8_t lr18[18];
+        random_bytes(lr18, 18);
+        char ltext[VAULT_CODE_TEXT], lcanon[33];
+        code_from(lr18, ltext, lcanon);
+        const char ldoc[] = "{\"items\": [{\"id\": \"l1\", \"type\": 2, \"name\": \"Legacy\", \"revisionDate\": \"2026-11-28T10:00:00.000Z\"}]}";
+        CHECK(spec_file2(path, "plain again made up", lcanon, 2, 3, ldoc, strlen(ldoc)), "passwd flush: legacy v2 written");
+        Vault a;
+        CHECK(vault_open(&a, path, "plain again made up", 19, error, sizeof error), "passwd flush: legacy v2 open: %s", error);
         chmod(dir, 0300);
-        const bool changed = vault_change_password(&a, "flushed pw", 10, TEST_KIB, error, sizeof error);
+        const bool changed = vault_change_password(&a, "flushed pw made up", 18, TEST_KIB, error, sizeof error);
         chmod(dir, 0700);
         CHECK(!changed && strstr(error, "in force") && strstr(error, "no longer opens"),
-              "passwd flush: in force, and the other's code said dropped: %s", error);
+              "passwd flush: in force, and the legacy code said dropped: %s", error);
         if (a.doc) vault_close(&a);
-        CHECK(opens_password("flushed pw", error, sizeof error), "passwd flush: the new password opens it: %s", error);
-        CHECK(!opens_code(other, error, sizeof error), "passwd flush: the dropped code opens nothing");
+        CHECK(opens_password("flushed pw made up", error, sizeof error), "passwd flush: the new password opens it: %s", error);
+        CHECK(!opens_code(ltext, error, sizeof error), "passwd flush: the dropped legacy code opens nothing");
     }
 #endif
 
@@ -1636,7 +1645,7 @@ static void code_cases(void)
     CHECK(vault_open(&b, path, PW, strlen(PW), error, sizeof error), "elsewhere: a second copy open: %s", error);
     CHECK(make_code(&b, NULL, TEST_KIB, text, error, sizeof error), "elsewhere: a code made in it: %s", error);
     add_login(&a, "From A", "a", "a-1", NULL);
-    CHECK(vault_save(&a, error, sizeof error) && a.format == 2, "elsewhere: the first copy saves over it, as format 2: %s", error);
+    CHECK(vault_save(&a, error, sizeof error) && a.format == 4, "elsewhere: the first copy saves over it, as format 4: %s", error);
     vault_close(&a);
     vault_close(&b);
     CHECK(opens_code(text, error, sizeof error), "elsewhere: the code still opens it: %s", error);
@@ -1674,19 +1683,19 @@ static void code_cases(void)
     CHECK(spec_file2(path, PW, canon, 3, 3, doc, strlen(doc)), "kind 3: written, its second slot of a later kind");
     CHECK(opens_password(PW, error, sizeof error) && !opens_code(text, error, sizeof error), "kind 3: the password opens it, the later kind is not opened");
     CHECK(vault_open(&v, path, PW, strlen(PW), error, sizeof error) && vault_save(&v, error, sizeof error) && v.slot_count == 2 &&
-          get32le(v.slots[1]) == 3, "kind 3: kept as it is through a save: %s", error);
+          v.slots_raw && get32le(v.slots_raw + 120) == 3, "kind 3: kept as it is through a save: %s", error);
     if (v.doc) vault_close(&v);
 
     /* the code's wrap damaged: the code opens the newest good backup instead */
     fresh_folder("code-damage");
     if (!make_vault(&v)) return;
-    CHECK(make_code(&v, NULL, TEST_KIB, text, error, sizeof error), "damage 2: made: %s", error);
+    CHECK(make_code(&v, NULL, TEST_KIB, text, error, sizeof error), "damage 4: made: %s", error);
     add_login(&v, "Later", "later", "later-1", NULL);
-    CHECK(vault_save(&v, error, sizeof error), "damage 2: saved: %s", error);
+    CHECK(vault_save(&v, error, sizeof error), "damage 4: saved: %s", error);
     vault_close(&v);
-    flip(path, 60 + 120 + 80);   /* inside the code slot's wrapped key */
+    flip(path, 60 + 124 + 8 + 3196);   /* inside the PQ recovery slot's wrapped key */
     CHECK(vault_open_code(&v, path, text, error, sizeof error) && strstr(v.note, "damaged") && find_item(&v, "Later", NULL),
-          "damage 2: opens from the newest good backup: %s", v.doc ? v.note : error);
+          "damage 4: opens from the newest good backup: %s", v.doc ? v.note : error);
     if (v.doc) vault_close(&v);
     free(before);
 }
@@ -1694,15 +1703,15 @@ static void code_cases(void)
 /* The same through the session: a code made and shown, the vault opened with it, a new master password without the
    old one; the Firefox set cannot use a code. */
 #ifndef __wasi__
-/* The code's text for its 18 random bytes, written here from FORMAT.md (not with vault's own encoder). */
-static void code_for(const uint8_t r[18], char out[VAULT_CODE_TEXT])
+/* The PQ code's text for its 32 random bytes, written here from FORMAT.md (not with vault's own encoder). */
+static void code_for(const uint8_t r[32], char out[VAULT_CODE_TEXT])
 {
     static const char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    uint8_t raw[20];
-    memcpy(raw, r, 18);
-    blake2b(raw + 18, 2, "vault code", 10, r, 18);
+    uint8_t raw[35];
+    memcpy(raw, r, 32);
+    blake2b(raw + 32, 3, "vault pqcode", 12, r, 32);
     size_t w = 0;
-    for (size_t i = 0; i < 32; i++) {
+    for (size_t i = 0; i < 56; i++) {
         unsigned value = 0;
         for (size_t b = 0; b < 5; b++) value = value << 1 | (raw[(i * 5 + b) / 8] >> (7 - (i * 5 + b) % 8) & 1u);
         if (i && i % 4 == 0) out[w++] = '-';
@@ -1742,7 +1751,7 @@ static void code_kill_cases(void)
             char e[600], text[VAULT_CODE_TEXT];
             if (!vault_open(&w, path, PW, strlen(PW), e, sizeof e)) _exit(3);
             for (int i = 0; ; i++) {
-                const uint8_t r[18] = {(uint8_t)round, (uint8_t)i, (uint8_t)(i >> 8), 7};
+                const uint8_t r[32] = {(uint8_t)round, (uint8_t)i, (uint8_t)(i >> 8), 7};
                 /* the marker renamed into place whole: a kill while it is written leaves the one before */
                 char step[620];
                 snprintf(step, sizeof step, "%s.tmp", progress);
@@ -1761,7 +1770,7 @@ static void code_kill_cases(void)
         const bool ok = opens_whole(error, sizeof error);
         CHECK(ok, "code kill round %d: the vault opens whole with its password: %s", round, error);
         whole += ok;
-        const uint8_t r1[18] = {(uint8_t)round, (uint8_t)last, (uint8_t)(last >> 8), 7}, r0[18] = {(uint8_t)round, (uint8_t)(last - 1), (uint8_t)((last - 1) >> 8), 7};
+        const uint8_t r1[32] = {(uint8_t)round, (uint8_t)last, (uint8_t)(last >> 8), 7}, r0[32] = {(uint8_t)round, (uint8_t)(last - 1), (uint8_t)((last - 1) >> 8), 7};
         code_for(r1, now);
         code_for(r0, before);
         const char *opened = last >= 0 && opens_code(now, error, sizeof error) ? now
@@ -1785,9 +1794,10 @@ static void code_full_cases(void)
     CHECK(vault_save(&v, error, sizeof error), "code full: saved: %s", error);
     vault_close(&v);
     struct stat st;
-    const long long size = stat(path, &st) ? 4000 : (long long)st.st_size;
+    const long long size = stat(path, &st) ? 17000 : (long long)st.st_size;
+    const long long step = size > 4000 ? 503 : 61;
     int made = 0, refused = 0;
-    for (long long limit = 0; limit < size * 3; limit += 61) {
+    for (long long limit = 0; limit < size * 2; limit += step) {
         int fds[2];
         if (pipe(fds)) { CHECK(false, "code full: a pipe"); return; }
         pid_t child = fork();
@@ -1809,7 +1819,7 @@ static void code_full_cases(void)
         close(fds[0]);
         int status;
         waitpid(child, &status, 0);
-        const bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0 && got == 39;
+        const bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0 && got == VAULT_CODE_TEXT - 1;
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) <= 1, "code full at %lld bytes: the program ended by itself (%d)", limit, status);
         CHECK(opens_whole(error, sizeof error), "code full at %lld bytes: the vault opens whole with its password: %s", limit, error);
         if (ok) { made++; snprintf(held, sizeof held, "%s", text); } else refused++;
@@ -1826,7 +1836,7 @@ static void key_range_cases(void)
 {
     char error[600], text[VAULT_CODE_TEXT];
     Vault v;
-    const uint8_t r[18] = {4};
+    const uint8_t r[32] = {4};
     fresh_folder("key-range-code");
     if (!make_vault(&v)) return;
     const bool low_code = !vault_code_new(&v, r, 16, text, error, sizeof error) && strstr(error, "outside what vault opens");
@@ -1869,7 +1879,7 @@ static void session_code_cases(void)
     CHECK(r && !json_bool(r, "ok") && !json_get(r, "code"), "session code: no code with a wrong master password");
     snprintf(request, sizeof request, "{\"cmd\":\"makecode\",\"memory\":64,\"master\":\"%s\"}", PW);
     r = ask_session(&a, request, true);
-    CHECK(r && json_bool(r, "ok") && json_string(r, "code") && strlen(json_string(r, "code")) == 39, "session code: made and shown");
+    CHECK(r && json_bool(r, "ok") && json_string(r, "code") && strlen(json_string(r, "code")) == VAULT_CODE_TEXT - 1, "session code: made and shown");
     snprintf(code, sizeof code, "%s", r && json_string(r, "code") ? json_string(r, "code") : "");
     const char *sheet = r ? json_string(r, "sheet") : NULL;
     CHECK(sheet && strstr(sheet, code) && strstr(sheet, "\"test.vault\"") && strstr(sheet, "Where to keep it") && strstr(sheet, "check"),
@@ -1913,14 +1923,18 @@ static void session_code_cases(void)
     session_lock();
     CHECK(vault_open(&v, path, "after the code", 14, error, sizeof error) && vault_has_code(&v), "session code: the new password opens it: %s", error);
     if (v.doc) vault_close(&v);
-    /* opened by the password, a new one: the code is dropped, and the reply says so */
+    /* format 4: opened by the password, a new master password keeps the PQ recovery code active */
     r = ask_session(&a, "{\"cmd\":\"unlock\",\"password\":\"after the code\"}", true);
     CHECK(r && json_bool(r, "ok"), "session code: unlocked by the new password");
-    r = ask_session(&a, "{\"cmd\":\"passwd\",\"master\":\"after the code\",\"password\":\"later still\"}", true);
-    CHECK(r && json_bool(r, "ok") && json_string(r, "note") && strstr(json_string(r, "note"), "no longer opens"),
-          "session code: a new password by the password says the code is dropped");
+    r = ask_session(&a, "{\"cmd\":\"passwd\",\"master\":\"after the code\",\"password\":\"later still made up\"}", true);
+    CHECK(r && json_bool(r, "ok") && !json_string(r, "note"),
+          "session code: a new password by the password keeps the PQ recovery code");
     r = ask_session(&a, "{\"cmd\":\"status\"}", true);
-    CHECK(r && json_get(r, "hasCode") && !json_bool(r, "hasCode"), "session code: and status says no code");
+    CHECK(r && json_get(r, "hasCode") && json_bool(r, "hasCode"), "session code: status still says a PQ code is set");
+    session_lock();
+    snprintf(request, sizeof request, "{\"cmd\":\"unlock\",\"code\":\"%s\"}", code);
+    r = ask_session(&a, request, true);
+    CHECK(r && json_bool(r, "ok") && json_bool(r, "byCode"), "session code: the PQ recovery code still unlocks after passwd");
     session_lock();
     arena_wipe(&a);
 }
@@ -2072,10 +2086,11 @@ static void selftest_cases(void)
         long passed = json_int(out, "passed", -1), failed = json_int(out, "failed", -1);
         const char *report = json_string(out, "report");
         CHECK(report && strstr(report, "PASS P1 an app's own test: held (3 ms)"), "self-test: the app's own test is reported");
-        CHECK(failed == 0 && passed >= 24 && (size_t)passed == json_count(json_get(out, "tests")),
+        CHECK(failed == 0 && passed >= 32 && (size_t)passed == json_count(json_get(out, "tests")) &&
+              report && strstr(report, "PASS K10 ") && strstr(report, "PASS F1 ") && strstr(report, "PASS F2 ") && strstr(report, "PASS F3 "),
               "self-test: %ld passed, %ld failed:\n%s", passed, failed, report ? report : "");
         const char *secrets[] = {"golden one", "golden-alpha-1", "golden-only", "pass-09999", "changed here", "first-1",
-                                 "Secret bank", "hunter2", "secret-bank", PW, dir};
+                                 "Secret bank", "hunter2", "secret-bank", "PQ sample", "p-sample-4", "golden two sample", PW, dir};
         for (size_t i = 0; report && i < sizeof secrets / sizeof *secrets; i++)
             CHECK(!strstr(report, secrets[i]), "self-test: the report names no sample secret (%s)", secrets[i]);
         char folder[600];
@@ -2083,7 +2098,7 @@ static void selftest_cases(void)
         struct stat st;
         CHECK(stat(folder, &st) != 0, "self-test: its folder is removed");
         const char *facts = json_string(out, "vault");
-        CHECK(facts && strstr(facts, "vault: whole, format 1, key Argon2id 64 KiB x 3 passes x 4 lanes") &&
+        CHECK(facts && strstr(facts, "vault: whole, format 4, key Argon2id 64 KiB x 3 passes x 4 lanes") &&
               strstr(facts, "backups on this device: 3, all whole"),
               "self-test: the vault's facts: %s", facts ? facts : "none");
     }
@@ -2177,7 +2192,7 @@ static void fault_rollback_cases(void)
     if (!make_vault(&v)) return;
     add_login(&v, "Before", "u", "p", NULL);
     CHECK(vault_save(&v, error, sizeof error), "rollback: saved: %s", error);
-    CHECK(vault_change_password(&v, "new secret", 10, TEST_KIB, error, sizeof error), "rollback: the password changed: %s", error);
+    CHECK(vault_change_password(&v, "new secret made up", 18, TEST_KIB, error, sizeof error), "rollback: the password changed: %s", error);
     add_login(&v, "After 1", "u", "p", NULL);
     CHECK(vault_save(&v, error, sizeof error), "rollback: saved after: %s", error);
     add_login(&v, "After 2", "u", "p", NULL);
@@ -2191,7 +2206,7 @@ static void fault_rollback_cases(void)
           "rollback: the old password does not open an older backup over the newer: %s", error);
     if (v.doc) vault_close(&v);
     CHECK(file_is(path, damaged, damaged_size), "rollback: and nothing was rewritten");
-    CHECK(vault_open(&v, path, "new secret", 10, error, sizeof error) && item_named(&v, "After 2"),
+    CHECK(vault_open(&v, path, "new secret made up", 18, error, sizeof error) && item_named(&v, "After 2"),
           "rollback: the new password opens it, every save there: %s", error);
     free(damaged);
     /* the same with a replaced recovery code */
@@ -2241,16 +2256,25 @@ static void fault_rollback_cases(void)
 
 static void fault_magic_cases(void)
 {
-    /* every bit of the first 8 bytes changed is damage, repaired from a backup, in both formats */
-    for (int format = 1; format <= 2; format++) {
-        fresh_folder(format == 1 ? "fault-magic1" : "fault-magic2");
+    /* every bit of the first 8 bytes changed is damage, repaired from a backup, across format 1 and format 4 (with & without PQ code) */
+    static const int fmts[] = {1, 4, 42};
+    for (size_t fi = 0; fi < 3; fi++) {
+        int format = fmts[fi];
+        fresh_folder(format == 1 ? "fault-magic1" : format == 4 ? "fault-magic4" : "fault-magic4pq");
         Vault v;
         char error[600], code[VAULT_CODE_TEXT], first[600] = "";
-        if (!make_vault(&v)) return;
-        if (format == 2) CHECK(make_code(&v, NULL, TEST_KIB, code, error, sizeof error), "magic: a code: %s", error);
-        add_login(&v, "Kept", "u", "p", NULL);
-        CHECK(vault_save(&v, error, sizeof error), "magic: saved: %s", error);
-        vault_close(&v);
+        if (format == 1) {
+            const char *doc = "{\"encrypted\":false,\"folders\":[],\"items\":[{\"id\":\"m1\",\"type\":1,\"name\":\"Kept\",\"login\":{\"uris\":[],\"username\":\"u\",\"password\":\"p\"},\"revisionDate\":\"2026-01-01T00:00:00.000Z\"}]}";
+            CHECK(spec_file(path, PW, 1, doc, strlen(doc)), "magic: v1 written");
+            CHECK(vault_open(&v, path, PW, strlen(PW), error, sizeof error) && vault_save(&v, error, sizeof error), "magic: v1 backed up: %s", error);
+            if (v.doc) vault_close(&v);
+        } else {
+            if (!make_vault(&v)) return;
+            if (format == 42) CHECK(make_code(&v, NULL, TEST_KIB, code, error, sizeof error), "magic: a code: %s", error);
+            add_login(&v, "Kept", "u", "p", NULL);
+            CHECK(vault_save(&v, error, sizeof error), "magic: saved: %s", error);
+            vault_close(&v);
+        }
         int refused = 0;
         for (size_t at = 0; at < 8; at++)
             for (int bit = 0; bit < 8; bit++) {
@@ -2389,16 +2413,17 @@ static void fault_save_cases(void)
     CHECK(vault_open(&a, path, PW, strlen(PW), error, sizeof error) && item_named(&a, "B two") && item_named(&a, "A one"),
           "damaged save: both sides' items are there: %s", error);
     if (a.doc) vault_close(&a);
-    /* a new master password, a code made elsewhere since: said to be dropped */
+    /* a new master password, a PQ code made elsewhere since: adopted and preserved across the password change */
     fresh_folder("fault-passwd-code");
     char code[VAULT_CODE_TEXT];
     if (!make_vault(&a)) return;
     CHECK(vault_open(&b, path, PW, strlen(PW), error, sizeof error) && make_code(&b, NULL, TEST_KIB, code, error, sizeof error),
           "passwd: a code made by another program: %s", error);
     if (b.doc) vault_close(&b);
-    CHECK(vault_change_password(&a, "newer one", 9, TEST_KIB, error, sizeof error) && strstr(error, "no longer opens"),
-          "passwd: the code made there since is said to be dropped: %s", error);
+    CHECK(vault_change_password(&a, "newer one made up", 17, TEST_KIB, error, sizeof error) && vault_has_code(&a),
+          "passwd: the PQ code made there since is adopted and kept: %s", error);
     vault_close(&a);
+    CHECK(opens_code(code, error, sizeof error), "passwd: the adopted PQ code still opens after passwd: %s", error);
     /* an item remembers its 64 newest revisions */
     fresh_folder("fault-lineage");
     if (!make_vault(&v)) return;
@@ -2553,7 +2578,7 @@ static void fault_session_cases(void)
     /* a merge with another vault's password writes nothing beside that vault */
     char other[600], other_backups[700];
     snprintf(other, sizeof other, "%s/other.vault", dir);
-    CHECK(vault_create_with(&v, other, "other pw", 8, TEST_KIB, error, sizeof error), "session: another vault: %s", error);
+    CHECK(vault_create_with(&v, other, "other pw made up", 16, TEST_KIB, error, sizeof error), "session: another vault: %s", error);
     add_login(&v, "From the other", "u", "p", NULL);
     CHECK(vault_save(&v, error, sizeof error), "session: it saves: %s", error);
     vault_close(&v);
@@ -2563,7 +2588,7 @@ static void fault_session_cases(void)
     slurp(other, &before, &before_size);
     snprintf(request, sizeof request, "{\"cmd\":\"unlock\",\"password\":\"%s\"}", PW);
     ask_session(&a, request, true);
-    snprintf(request, sizeof request, "{\"cmd\":\"merge\",\"path\":\"%s\",\"password\":\"other pw\"}", other);
+    snprintf(request, sizeof request, "{\"cmd\":\"merge\",\"path\":\"%s\",\"password\":\"other pw made up\"}", other);
     r = ask_session(&a, request, true);
     CHECK(r && json_bool(r, "ok"), "session: merged from its newest good backup: %s", r && json_string(r, "error") ? json_string(r, "error") : "");
     snprintf(other_backups, sizeof other_backups, "%s", dir);
@@ -2680,7 +2705,7 @@ static void fault2_cases(void)
 #ifndef __wasi__
     /* a damaged vault opened with a wrong recovery code says so */
     flip(path, file_size(path) - 40);
-    uint8_t other[18] = {9, 9, 9};
+    uint8_t other[32] = {9, 9, 9};
     code_for(other, c2);
     CHECK(!vault_open_code(&v, path, c2, error, sizeof error) && strstr(error, "recovery code"),
           "wrong code: a wrong code on a damaged vault names the code: %s", error);
@@ -2722,7 +2747,7 @@ static void fault2_cases(void)
     GenOptions o = GEN_DEFAULT;
     o.words = 4;
     o.separator = '-';
-    char small[9] = {0};
+    char small[12] = {0};   /* fits the first EFF word (<= 9 chars), fails on a later word -> must wipe */
     CHECK(!generate(&o, small, sizeof small, NULL), "short passphrase: too small refused");
     bool blank = true;
     for (size_t i = 0; i < sizeof small; i++) blank = blank && !small[i];
@@ -2885,8 +2910,8 @@ static void protected_import_cases(void)
               !strcmp(item_password(one), "myp@ssword123") && !strcmp(item_totp(one), "JBSWY3DPEHPK3PXP") &&
               !strcmp(json_string(one, "notes"), "Some notes about this item.") && two && !strcmp(item_username(two), "asdf") &&
               !item_password(two), "protected: Bitwarden's own export: both logins, every field");
+        vault_close(&v);   /* only here: skipped, v was never made */
     } else printf("SKIP protected: Bitwarden's own export: test/bitwarden/bitwarden-password-protected.json is not here (GPL-3.0 test data: test/bitwarden/SOURCE.txt)\n");
-    vault_close(&v);
 
     /* the password typed composed opens an export keyed with it decomposed (and the bytes as typed come first) */
     CHECK(import_into(&v, "nfd", BW_NFD, strlen(BW_NFD), "caf\xc3\xa9 au lait", &ask, report, sizeof report) && strstr(report, "Imported 8"),
@@ -2969,7 +2994,7 @@ static void protected_import_cases(void)
     vault_close(&v);
 }
 
-/* SPEC.md row 15: growing waits after wrong secrets, on a clock this test moves. After 5 wrong in a row each try waits
+/* Growing waits after wrong secrets, on a clock this test moves. After 5 wrong in a row each try waits
    30 s, doubling, at most 1 hour; the count lives in PATH.wait (a restart keeps it, a deleted or damaged one starts
    again); a right secret ends it; a kept key (fingerprint, Face ID) is not held back. */
 static int64_t fake_wall, fake_boot;
@@ -2991,6 +3016,175 @@ static bool held(char *error, size_t size)   /* the right password, refused with
     bool opened = session_open(&v, path, PW, strlen(PW), NULL, error, size);
     if (opened) vault_close(&v);
     return !opened && !strncmp(error, "Wrong ", 6) && strstr(error, "Next try at ") && !strstr(error, "password");
+}
+
+/* The least a new master password must be, counted in characters of its NFC; an old vault with a
+   shorter one still opens, and the unlock says once that a longer one is due (the old vault: old/short8.h). */
+#include "old/short8.h"
+
+static bool file_holds(const char *file, const char *text)
+{
+    FILE *f = fopen(file, "rb");
+    if (!f) return false;
+    static char data[1 << 20];
+    size_t n = fread(data, 1, sizeof data, f), k = strlen(text);
+    fclose(f);
+    for (size_t i = 0; i + k <= n; i++) if (!memcmp(data + i, text, k)) return true;
+    return false;
+}
+
+/* Any file under folder holding text (the folder's own files and those of its subfolders one level down). */
+static bool folder_holds(const char *folder, const char *text)
+{
+    DIR *d = opendir(folder);
+    if (!d) return false;
+    bool found = false;
+    for (struct dirent *e; !found && (e = readdir(d));) {
+        if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) continue;
+        char p[1200];
+        snprintf(p, sizeof p, "%s/%s", folder, e->d_name);
+        struct stat st;
+        if (stat(p, &st)) continue;
+        found = S_ISDIR(st.st_mode) ? folder_holds(p, text) : file_holds(p, text);
+    }
+    closedir(d);
+    return found;
+}
+
+static void minimum_cases(void)
+{
+    char said[400] = "", error[600] = "";
+    /* counted in characters of the NFC, not bytes */
+    CHECK(!vault_password_ok("Tr9-mk4!qZp", 11, false, said, sizeof said) && strstr(said, "at least 12 characters (this one has 11)") &&
+          strstr(said, "4 random words or 12 random characters"), "minimum: 11 characters refused: %s", said);
+    CHECK(vault_password_ok("Tr9-mk4!qZpx", 12, false, said, sizeof said) && !said[0], "minimum: 12 characters taken: %s", said);
+    const char *nfd10 = "cafe\xcc\x81 cre\xcc\x80me", *nfc10 = "caf\xc3\xa9 cr\xc3\xa8me", *nfd12 = "cafe\xcc\x81 cre\xcc\x80me x";
+    CHECK(!vault_password_ok(nfd10, strlen(nfd10), false, said, sizeof said) && strstr(said, "has 10"),
+          "minimum: 14 bytes decomposed are 10 characters, refused: %s", said);
+    CHECK(!vault_password_ok(nfc10, strlen(nfc10), false, said, sizeof said) && strstr(said, "has 10"),
+          "minimum: 12 bytes composed are 10 characters, refused: %s", said);
+    CHECK(vault_password_ok(nfd12, strlen(nfd12), false, said, sizeof said), "minimum: 12 characters with accents taken: %s", said);
+    CHECK(vault_password_ok("\xff\xfe not text at", 15, false, said, sizeof said) && !vault_password_ok("\xff\xfe not tex", 11, false, said, sizeof said),
+          "minimum: not UTF-8, a byte is a character: %s", said);
+    static const char *const patterned[] = {"aaaaaaaaaaaa", "zzzzzzzzzzzzzzz1", "abcdefghijkl", "123456789012", "qwertyuiopas",
+                                            "lkjhgfdsa123", "ZYXWVUTSRQPO", "aaaabbbbcccc", "abcdef123456", "11111111passw"};
+    for (size_t i = 0; i < sizeof patterned / sizeof *patterned; i++)
+        CHECK(!vault_password_ok(patterned[i], strlen(patterned[i]), false, said, sizeof said) && strstr(said, "straight run"),
+              "minimum: %s refused: %s", patterned[i], said);
+    static const char *const common[] = {"password1234", "Password2026!", "iloveyou2026", "sunshine2026",
+                                         "football9999", "dragon2025!!", "letmein12345", "1234password"};
+    for (size_t i = 0; i < sizeof common / sizeof *common; i++)
+        CHECK(!vault_password_ok(common[i], strlen(common[i]), false, said, sizeof said) && strstr(said, "common leaked password"),
+              "minimum: common leaked password %s refused: %s", common[i], said);
+    static const char *const fine[] = {"correct horse battery staple", "Kabot-Lemuz7-Rifap", "1qaz2wsx3edc4rfv",
+                                       "abc-xq7z-k9pt-mmr", "Tr9-mk4!qZpx", "my-unique-phrase-2026"};
+    for (size_t i = 0; i < sizeof fine / sizeof *fine; i++)
+        CHECK(vault_password_ok(fine[i], strlen(fine[i]), false, said, sizeof said), "minimum: %s taken: %s", fine[i], said);
+
+    /* made and changed through the core: refused with nothing made or changed; 12 taken */
+    fresh_folder("minimum");
+    Vault v;
+    CHECK(!vault_create_with(&v, path, "Tr9-mk4!qZp", 11, TEST_KIB, error, sizeof error) && strstr(error, "at least 12") && !vault_present(path),
+          "minimum: create refuses 11, nothing made: %s", error);
+    CHECK(!vault_create_with(&v, path, nfd10, strlen(nfd10), TEST_KIB, error, sizeof error) && strstr(error, "has 10"),
+          "minimum: create counts characters: %s", error);
+    CHECK(vault_create_with(&v, path, "Tr9-mk4!qZpx", 12, TEST_KIB, error, sizeof error), "minimum: create takes 12: %s", error);
+    if (v.doc) {
+        CHECK(!vault_change_password(&v, "Tr9-mk4!qZp", 11, TEST_KIB, error, sizeof error) && strstr(error, "at least 12"),
+              "minimum: a change to 11 refused: %s", error);
+        CHECK(!vault_change_password(&v, "abcdefghijklmn", 14, TEST_KIB, error, sizeof error) && strstr(error, "straight run"),
+              "minimum: a change to a run refused: %s", error);
+        vault_close(&v);
+        CHECK(vault_open(&v, path, "Tr9-mk4!qZpx", 12, error, sizeof error), "minimum: the refused changes left the password: %s", error);
+        if (v.doc) vault_close(&v);
+    }
+
+    /* every front end's way through the session: create and passwd (Android, iPhone, the extension) */
+    Arena a = {0};
+    snprintf(path, sizeof path, "%s/session.vault", dir);
+    session_start(path, "test");
+    Json *r = ask_session(&a, "{\"cmd\":\"create\",\"password\":\"Tr9-mk4!qZp\"}", SESSION_OWN);
+    CHECK(r && !json_bool(r, "ok") && json_string(r, "error") && strstr(json_string(r, "error"), "at least 12") && !vault_present(path),
+          "minimum: session create refuses 11");
+    r = ask_session(&a, "{\"cmd\":\"create\",\"password\":\"Tr9-mk4!qZpx\"}", SESSION_OWN);
+    CHECK(r && json_bool(r, "ok"), "minimum: session create takes 12");
+    r = ask_session(&a, "{\"cmd\":\"passwd\",\"master\":\"Tr9-mk4!qZpx\",\"password\":\"qwertyuiopasdf\"}", SESSION_FULL);
+    CHECK(r && !json_bool(r, "ok") && json_string(r, "error") && strstr(json_string(r, "error"), "straight run"), "minimum: session passwd refuses a run");
+    r = ask_session(&a, "{\"cmd\":\"passwd\",\"master\":\"Tr9-mk4!qZpx\",\"password\":\"short one\"}", SESSION_OWN);
+    CHECK(r && !json_bool(r, "ok") && json_string(r, "error") && strstr(json_string(r, "error"), "has 9"), "minimum: session passwd refuses 9");
+    session_lock();
+
+    /* an old vault with 8 characters: opens, and the unlock suggests a longer one; the suggestion is not an error */
+    snprintf(path, sizeof path, "%s/old.vault", dir);
+    FILE *f = fopen(path, "wb");
+    bool wrote = f && fwrite(OLD_SHORT8, 1, sizeof OLD_SHORT8, f) == sizeof OLD_SHORT8;
+    if (f) fclose(f);
+    CHECK(wrote, "minimum: the old vault written");
+    CHECK(vault_open(&v, path, "eight ch", 8, error, sizeof error), "minimum: an old 8-character vault opens: %s", error);
+    if (v.doc) vault_close(&v);
+    session_start(path, "test");
+    r = ask_session(&a, "{\"cmd\":\"unlock\",\"password\":\"eight ch\"}", SESSION_FULL);
+    CHECK(r && json_bool(r, "ok") && json_string(r, "note") && strstr(json_string(r, "note"), "has 8 characters, fewer than the 12"),
+          "minimum: its unlock says a longer one is due: %s", r && json_string(r, "note") ? json_string(r, "note") : "(no note)");
+    r = ask_session(&a, "{\"cmd\":\"passwd\",\"master\":\"eight ch\",\"password\":\"eight ch\"}", SESSION_FULL);
+    CHECK(r && !json_bool(r, "ok"), "minimum: the old one is not set again");
+    r = ask_session(&a, "{\"cmd\":\"passwd\",\"master\":\"eight ch\",\"password\":\"eight ch no more\"}", SESSION_FULL);
+    CHECK(r && json_bool(r, "ok"), "minimum: a longer one is set");
+    session_lock();
+    r = ask_session(&a, "{\"cmd\":\"unlock\",\"password\":\"eight ch no more\"}", SESSION_FULL);
+    CHECK(r && json_bool(r, "ok") && !json_string(r, "note"), "minimum: then no suggestion");
+    session_lock();
+    arena_wipe(&a);
+}
+
+/* "Make one for me" at the first setup, one generator in the core for every front end */
+static void suggest_cases(void)
+{
+    enum { DRAWS = 1000 };
+    static char seen[2][DRAWS][200];
+    char said[400], made[200];
+    int weak = 0, same = 0, short_bits = 0, bad_length = 0;
+    double bits = 0, least_bits[2] = {1e9, 1e9};
+    for (int kind = 0; kind < 2; kind++)
+        for (int i = 0; i < DRAWS; i++) {
+            if (!master_generate(kind, made, sizeof made, &bits, said, sizeof said)) { weak++; continue; }
+            weak += !vault_password_ok(made, strlen(made), false, said, sizeof said);
+            if (bits < least_bits[kind]) least_bits[kind] = bits;
+            short_bits += bits < (kind ? 120 : 109);
+            if (kind) bad_length += strlen(made) != 20u;
+            else {
+                int dashes = 0;
+                for (const char *p = made; *p; p++) dashes += *p == '-';
+                bad_length += dashes < 7 || strlen(made) < 24u;
+            }
+            for (int j = 0; j < i; j++) same += !strcmp(seen[kind][j], made);
+            snprintf(seen[kind][i], sizeof seen[kind][i], "%s", made);
+        }
+    CHECK(!weak, "suggest: %d of %d generated (8 EFF words; 20 characters) fail the minimum", weak, 2 * DRAWS);
+    CHECK(!short_bits && !bad_length, "suggest: %d below their bits (least %.1f words, %.1f characters), %d of the wrong shape", short_bits,
+          least_bits[0], least_bits[1], bad_length);
+    CHECK(!same, "suggest: %d repeats in %d draws", same, 2 * DRAWS);
+    CHECK(master_generate(false, made, sizeof made, &bits, said, sizeof said) && strstr(said, "about 109 bits") &&
+          strstr(said, "years on average") && !strpbrk(said, "^") && !strstr(said, "e+"), "suggest: said in words: %s", said);
+    /* through the session, before any vault: shown, never written; a vault made with it holds no copy of it */
+    fresh_folder("suggest");
+    Arena a = {0};
+    session_start(path, "test");
+    Json *r = ask_session(&a, "{\"cmd\":\"suggest\"}", SESSION_OWN);
+    const char *pw = r ? json_string(r, "password") : NULL;
+    CHECK(pw && strlen(pw) >= 24 && json_int(r, "bits", 0) == 109 && strstr(json_string(r, "said"), "4070-class"), "suggest: 8 EFF words by the session");
+    char kept[200] = "";
+    if (pw) snprintf(kept, sizeof kept, "%s", pw);
+    r = ask_session(&a, "{\"cmd\":\"suggest\",\"characters\":true}", SESSION_OWN);
+    CHECK(r && json_string(r, "password") && strlen(json_string(r, "password")) == 20 && json_int(r, "bits", 0) >= 120,
+          "suggest: 20 characters by the session");
+    char request[400];
+    snprintf(request, sizeof request, "{\"cmd\":\"create\",\"password\":\"%s\"}", kept);
+    r = ask_session(&a, request, SESSION_OWN);
+    CHECK(kept[0] && r && json_bool(r, "ok"), "suggest: a vault made with it");
+    session_lock();
+    CHECK(kept[0] && !folder_holds(dir, kept), "suggest: no file in the vault's folder holds it");
+    arena_wipe(&a);
 }
 
 static void wait_cases(void)
@@ -3109,6 +3303,370 @@ static void wait_cases(void)
     wipe(code, sizeof code);
 }
 
+static bool in_eff_wordlist(const char *w)
+{
+    uint32_t lo = 0, hi = EFF_WORD_COUNT;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        int cmp = strcmp(w, eff_word_at(mid));
+        if (cmp == 0) return true;
+        if (cmp < 0) hi = mid; else lo = mid + 1;
+    }
+    return false;
+}
+
+static void fork_improvements_cases(void)
+{
+    char error[600];
+    Vault v;
+
+    /* 1. Format 4 & 16 KiB plaintext padding */
+    fresh_folder("pad16k");
+    if (!make_vault(&v)) return;
+    vault_close(&v);
+    uint8_t *raw = NULL;
+    size_t sz = 0;
+    CHECK(slurp(path, &raw, &sz) && sz > 64 && !memcmp(raw, "vaultv4\n", 8), "pad16k: new vault is format 4");
+    uint64_t n1 = raw && sz >= 56 ? ((uint64_t)get32le(raw + 48) | ((uint64_t)get32le(raw + 52) << 32)) : 0;
+    CHECK(n1 >= 16 && (n1 - 16) == VAULT_PAD_STEP, "pad16k: empty vault padded to 16 KiB (%llu)", (unsigned long long)(n1 - 16));
+    const size_t sz1 = sz;
+    free(raw);
+    CHECK(vault_open(&v, path, PW, strlen(PW), error, sizeof error), "pad16k: open: %s", error);
+    add_login(&v, "Hidden edit", "alice", "secret-pw-1", "https://example.test");
+    CHECK(vault_save(&v, error, sizeof error), "pad16k: save login: %s", error);
+    const size_t sz2 = file_size(path);
+    CHECK(sz2 == sz1, "pad16k: adding a login does not change file size (%zu vs %zu)", sz2, sz1);
+    /* grow beyond 16 KiB: jumps cleanly to 32 KiB bucket */
+    char big_note[17000];
+    memset(big_note, 'x', sizeof big_note - 1);
+    big_note[sizeof big_note - 1] = 0;
+    Json *nitem = vault_new_item(&v, ITEM_NOTE, "Big note");
+    json_set_string(&v.arena, nitem, "notes", big_note);
+    CHECK(vault_save(&v, error, sizeof error), "pad16k: save >16 KiB: %s", error);
+    vault_close(&v);
+    raw = NULL;
+    CHECK(slurp(path, &raw, &sz) && sz >= 56, "pad16k: read big");
+    uint64_t n2 = raw ? ((uint64_t)get32le(raw + 48) | ((uint64_t)get32le(raw + 52) << 32)) : 0;
+    CHECK(n2 >= 16 && (n2 - 16) == 2 * VAULT_PAD_STEP, "pad16k: >16 KiB vault padded to 32 KiB (%llu)", (unsigned long long)(n2 - 16));
+    free(raw);
+
+    /* 2. Format 4 PQ ML-KEM-1024 recovery survival + fresh encapsulation + ct/ek tamper checks */
+    fresh_folder("pq-survive");
+    char code[VAULT_CODE_TEXT], code2[VAULT_CODE_TEXT];
+    if (!make_vault(&v)) return;
+    add_login(&v, "Before change", "u1", "p1", NULL);
+    CHECK(make_code(&v, NULL, TEST_KIB, code, error, sizeof error), "pq: make 256-bit code: %s", error);
+    uint8_t dk_before[32], ct_before[MLKEM1024_CT];
+    memcpy(dk_before, v.keys->data, 32);
+    vault_close(&v);
+    raw = NULL;
+    CHECK(slurp(path, &raw, &sz) && sz > 60 + 124 + 8 + 28 + MLKEM1024_EK + MLKEM1024_CT, "pq: read before passwd");
+    if (raw) memcpy(ct_before, raw + 60 + 124 + 8 + 28 + MLKEM1024_EK, MLKEM1024_CT);
+    char backup_copy[600];
+    snprintf(backup_copy, sizeof backup_copy, "%s/old.vault", dir);
+    if (raw) spill(backup_copy, raw, sz);
+    free(raw);
+    CHECK(vault_open(&v, path, PW, strlen(PW), error, sizeof error), "pq: open for passwd: %s", error);
+    add_login(&v, "After change", "u2", "p2", NULL);
+    CHECK(vault_change_password(&v, "fresh master password 99", 24, TEST_KIB, error, sizeof error) && !error[0] && vault_has_code(&v),
+          "pq: passwd keeps PQ code without error: %s", error);
+    CHECK(memcmp(dk_before, v.keys->data, 32) != 0, "pq: passwd rotated data key");
+    vault_close(&v);
+    raw = NULL;
+    CHECK(slurp(path, &raw, &sz) && sz > 60 + 124 + 8 + 28 + MLKEM1024_EK + MLKEM1024_CT, "pq: read after passwd");
+    CHECK(raw && memcmp(ct_before, raw + 60 + 124 + 8 + 28 + MLKEM1024_EK, MLKEM1024_CT) != 0,
+          "pq: passwd produced fresh ML-KEM-1024 ciphertext");
+    free(raw);
+    CHECK(vault_open_code(&v, path, code, error, sizeof error) && find_item(&v, "After change", NULL),
+          "pq: printed PQ recovery code survives passwd and sees new items: %s", error);
+    if (v.doc) vault_close(&v);
+    CHECK(vault_open(&v, backup_copy, PW, strlen(PW), error, sizeof error) && !find_item(&v, "After change", NULL),
+          "pq: old backup opens with old password only");
+    if (v.doc) vault_close(&v);
+    CHECK(!vault_open(&v, path, PW, strlen(PW), error, sizeof error), "pq: old password fails on new vault");
+    /* replacing PQ recovery code invalidates old code */
+    CHECK(vault_open(&v, path, "fresh master password 99", 24, error, sizeof error) &&
+          make_code(&v, NULL, TEST_KIB, code2, error, sizeof error) && strcmp(code, code2), "pq: replace code: %s", error);
+    if (v.doc) vault_close(&v);
+    CHECK(!opens_code(code, error, sizeof error) && opens_code(code2, error, sizeof error), "pq: replaced code stops old, opens new");
+    /* tampering with ML-KEM ek (invalid coefficient 4095) with refit checksum is refused as out of range */
+    uint8_t bad_ek[3] = {0xff, 0xff, 0xff};
+    rewrite_at(path, 60 + 124 + 8 + 28, bad_ek, 3, true);
+    CHECK(!vault_open_code(&v, path, code2, error, sizeof error) && strstr(error, "out of range"),
+          "pq: tampered ek modulus refused as out of range: %s", error);
+
+    /* 3. Legacy Format 2 password-change drops legacy code cleanly and upgrades to Format 4 */
+    fresh_folder("legacy-v2-drop");
+    uint8_t lr18[18];
+    random_bytes(lr18, 18);
+    char ltext[VAULT_CODE_TEXT], lcanon[33];
+    code_from(lr18, ltext, lcanon);
+    const char ldoc[] = "{\"items\": [{\"id\": \"l2\", \"type\": 2, \"name\": \"Legacy2\", \"revisionDate\": \"2026-11-28T10:00:00.000Z\"}]}";
+    CHECK(spec_file2(path, PW, lcanon, 2, 3, ldoc, strlen(ldoc)), "legacy v2: written");
+    CHECK(vault_open(&v, path, PW, strlen(PW), error, sizeof error) && v.format == 2 && vault_has_code(&v), "legacy v2: open: %s", error);
+    CHECK(vault_change_password(&v, "upgraded master pass", 20, TEST_KIB, error, sizeof error) &&
+          strstr(error, "no longer opens") && !vault_has_code(&v) && v.format == 4,
+          "legacy v2: passwd drops legacy code and upgrades to format 4: %s", error);
+    vault_close(&v);
+    CHECK(!opens_code(ltext, error, sizeof error) && opens_password("upgraded master pass", error, sizeof error),
+          "legacy v2: old legacy code stops, new password opens");
+
+    /* 4. Optional 256-bit keyfile end-to-end */
+    fresh_folder("keyfile");
+    char kf1[600], kf2[600];
+    snprintf(kf1, sizeof kf1, "%s/vault1.key", dir);
+    snprintf(kf2, sizeof kf2, "%s/vault2.key", dir);
+    CHECK(vault_keyfile_make(kf1, error, sizeof error), "keyfile: make kf1: %s", error);
+    CHECK(!vault_keyfile_make(kf1, error, sizeof error) && strstr(error, "exists"), "keyfile: refuses overwrite: %s", error);
+    CHECK(vault_keyfile_make(kf2, error, sizeof error), "keyfile: make kf2: %s", error);
+    struct stat kst;
+#ifdef __wasi__
+    CHECK(!stat(kf1, &kst) && kst.st_size == 32, "keyfile: 32 bytes");
+#else
+    CHECK(!stat(kf1, &kst) && kst.st_size == 32 && (kst.st_mode & 0777) == 0600, "keyfile: 32 bytes mode 0600");
+#endif
+    CHECK(vault_create_kf(&v, path, PW, strlen(PW), kf1, TEST_KIB, error, sizeof error) && vault_has_keyfile(&v),
+          "keyfile: create bound vault: %s", error);
+    add_login(&v, "Keyfile item", "ku", "kp", NULL);
+    CHECK(make_code(&v, NULL, TEST_KIB, code, error, sizeof error), "keyfile: add PQ recovery code: %s", error);
+    CHECK(vault_verify(&v, PW, strlen(PW)) && !vault_verify(&v, "wrong", 5), "keyfile: vault_verify uses bound keyfile");
+    vault_close(&v);
+    Buf rep = {0};
+    CHECK(vault_check(path, &rep) && rep.data && strstr(rep.data, "keyfile  required"), "keyfile: vault_check reports keyfile required");
+    buf_free(&rep);
+    /* opening without keyfile refuses cleanly and does NOT increment wrong-password lockout */
+    CHECK(!session_open_kf(&v, path, PW, strlen(PW), NULL, NULL, error, sizeof error) && strstr(error, "requires its keyfile"),
+          "keyfile: missing keyfile refused clearly: %s", error);
+    char waitf[620];
+    snprintf(waitf, sizeof waitf, "%s.wait", path);
+    CHECK(stat(waitf, &kst) != 0, "keyfile: missing keyfile does not increment lockout counter");
+    /* wrong keyfile fails as wrong secret */
+    CHECK(!session_open_kf(&v, path, PW, strlen(PW), kf2, NULL, error, sizeof error) && strstr(error, "Wrong master password"),
+          "keyfile: wrong keyfile refused: %s", error);
+    CHECK(stat(waitf, &kst) == 0, "keyfile: wrong keyfile counts toward lockout");
+    /* right keyfile opens and clears lockout */
+    CHECK(session_open_kf(&v, path, PW, strlen(PW), kf1, NULL, error, sizeof error) && find_item(&v, "Keyfile item", NULL),
+          "keyfile: right keyfile opens: %s", error);
+    if (v.doc) vault_close(&v);
+    /* PQ recovery code still opens without needing the keyfile (emergency recovery!) */
+    CHECK(vault_open_code(&v, path, code, error, sizeof error) && find_item(&v, "Keyfile item", NULL),
+          "keyfile: PQ recovery code opens even if keyfile is lost: %s", error);
+    if (v.doc) vault_close(&v);
+    /* rotate to kf2 while keeping PQ recovery code */
+    CHECK(vault_open_kf(&v, path, PW, strlen(PW), kf1, error, sizeof error) &&
+          vault_change_password_kf(&v, "new keyfile master pw", 21, kf2, TEST_KIB, error, sizeof error) &&
+          vault_has_keyfile(&v) && vault_has_code(&v), "keyfile: rotate to kf2 keeps PQ code: %s", error);
+    if (v.doc) vault_close(&v);
+    CHECK(!vault_open_kf(&v, path, "new keyfile master pw", 21, kf1, error, sizeof error), "keyfile: old kf1 fails");
+    CHECK(vault_open_kf(&v, path, "new keyfile master pw", 21, kf2, error, sizeof error), "keyfile: new kf2 opens: %s", error);
+    if (v.doc) vault_close(&v);
+    CHECK(vault_open_code(&v, path, code, error, sizeof error), "keyfile: PQ recovery code still opens after keyfile rotation: %s", error);
+    if (v.doc) vault_close(&v);
+    /* remove keyfile */
+    CHECK(vault_open_kf(&v, path, "new keyfile master pw", 21, kf2, error, sizeof error) &&
+          vault_change_password_kf(&v, "plain password again", 20, NULL, TEST_KIB, error, sizeof error) && !vault_has_keyfile(&v),
+          "keyfile: remove keyfile: %s", error);
+    if (v.doc) vault_close(&v);
+    CHECK(vault_open(&v, path, "plain password again", 20, error, sizeof error), "keyfile: opens without keyfile after removal: %s", error);
+    if (v.doc) vault_close(&v);
+
+    /* 5. EFF Large Wordlist check: generated words are real EFF dictionary words */
+    GenOptions eo = GEN_DEFAULT;
+    eo.words = 8;
+    eo.separator = ' ';
+    eo.capitalize = false;
+    eo.number = false;
+    char phrase[200];
+    double ebits = 0;
+    CHECK(generate(&eo, phrase, sizeof phrase, &ebits) && ebits > 103.3 && ebits < 103.5, "eff: 8 words entropy %.2f", ebits);
+    int wcount = 0, valid = 0;
+    char copy_p[200];
+    snprintf(copy_p, sizeof copy_p, "%s", phrase);
+    for (char *tok = strtok(copy_p, " "); tok; tok = strtok(NULL, " ")) {
+        wcount++;
+        valid += in_eff_wordlist(tok);
+    }
+    CHECK(wcount == 8 && valid == 8, "eff: all 8 words in EFF Large Wordlist (%d/%d): %s", valid, wcount, phrase);
+
+#ifdef __linux__
+    /* 6. Hardened secret memory: MADV_DONTDUMP (dd) and MADV_WIPEONFORK (wf) verified via /proc/self/smaps + fork */
+    uint8_t *sm = secret_alloc(8192);
+    CHECK(sm != NULL, "secret_mem: allocated 8 KiB");
+    if (sm) {
+        memset(sm, 0xA5, 8192);
+        uintptr_t addr = (uintptr_t)sm;
+        FILE *sf = fopen("/proc/self/smaps", "r");
+        bool found_vma = false, has_dd = false, has_wf = false;
+        char line[512];
+        while (sf && fgets(line, sizeof line, sf)) {
+            unsigned long long lo = 0, hi = 0;
+            if (sscanf(line, "%llx-%llx ", &lo, &hi) == 2) {
+                found_vma = (addr >= lo && addr < hi);
+            } else if (found_vma && !strncmp(line, "VmFlags:", 8)) {
+                has_dd = strstr(line, " dd") != NULL;
+                has_wf = strstr(line, " wf") != NULL;
+                break;
+            }
+        }
+        if (sf) fclose(sf);
+        CHECK(found_vma && has_dd && has_wf, "secret_mem: kernel /proc/self/smaps confirms MADV_DONTDUMP (dd=%d) and MADV_WIPEONFORK (wf=%d)", has_dd, has_wf);
+        /* Buf with secret=true wiped on fork */
+        Buf sb = {.secret = true};
+        buf_str(&sb, "SUPER_SECRET_BUFFER_CANARY");
+        int pfd[2];
+        if (!pipe(pfd)) {
+            pid_t ch = fork();
+            if (ch == 0) {
+                close(pfd[0]);
+                uint8_t nz = 0;
+                for (size_t i = 0; i < 8192; i++) nz |= sm[i];
+                for (size_t i = 0; i < sb.size; i++) nz |= (uint8_t)sb.data[i];
+                if (write(pfd[1], &nz, 1) != 1) _exit(2);
+                _exit(0);
+            }
+            close(pfd[1]);
+            uint8_t nz = 0xff;
+            ssize_t r = read(pfd[0], &nz, 1);
+            close(pfd[0]);
+            waitpid(ch, NULL, 0);
+            CHECK(r == 1 && nz == 0, "secret_mem: forked child reads all zeros from secret_alloc and secret Buf (nz=%u)", nz);
+        }
+        buf_free(&sb);
+        secret_free(sm, 8192);
+    }
+#endif
+}
+
+/* Offline Password Health Audit, multi-field search, and session hardening (0.8.1). */
+static void audit_and_search_cases(void)
+{
+    fresh_folder("audit081");
+    char error[400] = "";
+    /* 1. Direct vault_password_flags checks */
+    CHECK(vault_password_flags("Tr0ub4dor&Horse!99", 18) == VAULT_HEALTH_OK, "audit: strong password is OK");
+    CHECK((vault_password_flags("short1!", 7) & VAULT_HEALTH_SHORT) != 0, "audit: <12 chars flagged short");
+    CHECK((vault_password_flags("abcdefghijklmno", 15) & VAULT_HEALTH_RUN) != 0, "audit: straight run flagged");
+    CHECK((vault_password_flags("password1234", 12) & VAULT_HEALTH_LEAKED) != 0, "audit: top-10k leaked password flagged");
+
+    /* 2. Full vault_audit over active logins (leaked, weak, reused, reprompt, trashed exclusion, zero password leak) */
+    Vault v;
+    if (!make_vault(&v)) return;
+    const char *p_strong = "Zx9!qL2#mP8$vR4^";
+    const char *p_reuse  = "Shared-Unique-Key-99!";
+    const char *p_short  = "tiny8!";
+    const char *p_run    = "abcdefghijklmno";
+    const char *p_leaked = "password1234";
+    add_login(&v, "Strong One", "strong@test", p_strong, "https://strong.test");
+    add_login(&v, "Reuse A", "ra@test", p_reuse, "https://ra.test");
+    Json *rb = add_login(&v, "Reuse B", "rb@test", p_reuse, "https://rb.test");
+    json_set(&v.arena, rb, "reprompt", json_new_string(&v.arena, "1")); /* also verify reprompt flag int */
+    Json *rp = json_new(&v.arena, J_NUMBER); rp->text = "1"; rp->length = 1;
+    json_set(&v.arena, rb, "reprompt", rp);
+    add_login(&v, "Short Login", "short@test", p_short, "https://short.test");
+    add_login(&v, "Run Login", "run@test", p_run, "https://run.test");
+    add_login(&v, "Leaked Login", "leak@test", p_leaked, "https://leak.test");
+    Json *empty_del = add_login(&v, "Empty DeletedDate Leak", "ed@test", "password", "https://ed.test");
+    json_set_string(&v.arena, empty_del, "deletedDate", "");
+    CHECK(!item_trashed(empty_del), "audit: empty deletedDate is active, not trashed");
+    Json *tr = add_login(&v, "Trashed Leak", "trash@test", p_leaked, "https://trash.test");
+    CHECK(vault_trash(&v, tr, true), "audit: trashed login");
+
+    /* Multi-field search items: card, identity, custom fields (visible + hidden + reprompt) */
+    Json *card = vault_new_item(&v, ITEM_CARD, "Corporate Spend");
+    json_set_string(&v.arena, json_get(card, "card"), "brand", "AmexGold");
+    json_set_string(&v.arena, json_get(card, "card"), "cardholderName", "Ada Lovelace");
+    Json *ident = vault_new_item(&v, ITEM_IDENTITY, "Home Profile");
+    json_set_string(&v.arena, json_get(ident, "identity"), "firstName", "Grace");
+    json_set_string(&v.arena, json_get(ident, "identity"), "lastName", "Hopper");
+    json_set_string(&v.arena, json_get(ident, "identity"), "email", "grace@example.com");
+    json_set_string(&v.arena, json_get(ident, "identity"), "company", "CompilerLab");
+    Json *note = vault_new_item(&v, ITEM_NOTE, "API Metadata");
+    Json *flds = json_new(&v.arena, J_ARRAY);
+    Json *f1 = json_new(&v.arena, J_OBJECT);
+    Json *t0 = json_new(&v.arena, J_NUMBER); t0->text = "0"; t0->length = 1;
+    json_add(f1, "name", json_new_string(&v.arena, "region"), &v.arena);
+    json_add(f1, "value", json_new_string(&v.arena, "us-east-cluster-7"), &v.arena);
+    json_add(f1, "type", t0, &v.arena);
+    json_add(flds, NULL, f1, &v.arena);
+    Json *f2 = json_new(&v.arena, J_OBJECT);
+    Json *t1 = json_new(&v.arena, J_NUMBER); t1->text = "1"; t1->length = 1;
+    json_add(f2, "name", json_new_string(&v.arena, "secretPin"), &v.arena);
+    json_add(f2, "value", json_new_string(&v.arena, "HiddenToken999"), &v.arena);
+    json_add(f2, "type", t1, &v.arena);
+    json_add(flds, NULL, f2, &v.arena);
+    json_set(&v.arena, note, "fields", flds);
+
+    CHECK(item_matches(&v, card, "amexgold"), "search: matches card brand");
+    CHECK(item_matches(&v, card, "lovelace"), "search: matches cardholderName");
+    CHECK(item_matches(&v, ident, "hopper") && item_matches(&v, ident, "grace@example.com") && item_matches(&v, ident, "compilerlab"),
+          "search: matches identity lastName, email, company");
+    CHECK(item_matches(&v, note, "us-east-cluster-7"), "search: matches non-hidden custom field value");
+    CHECK(!item_matches(&v, note, "HiddenToken999"), "search: does NOT match hidden custom field value");
+
+    Arena a = {0};
+    VaultAuditSummary sum = {0};
+    Json *aud = NULL;
+    CHECK(vault_audit(&v, &a, &sum, &aud) && aud != NULL, "audit: runs cleanly");
+    CHECK(sum.logins == 7 && sum.healthy == 1 && sum.logins - sum.healthy == 6 && sum.leaked == 2 && sum.reused == 2 && sum.weak == 3,
+          "audit: exact counts (logins=%zu healthy=%zu flagged=%zu leaked=%zu reused=%zu weak=%zu)",
+          sum.logins, sum.healthy, sum.logins - sum.healthy, sum.leaked, sum.reused, sum.weak);
+    Buf ser = {0};
+    json_write(aud, &ser, 0);
+    const char *secrets[] = {p_strong, p_reuse, p_short, p_run, p_leaked, "Trashed Leak"};
+    for (size_t i = 0; i < sizeof secrets / sizeof *secrets; i++)
+        CHECK(!ser.data || !strstr(ser.data, secrets[i]), "audit: zero plaintext secret or trashed item in output (%s)", secrets[i]);
+    CHECK(ser.data && strstr(ser.data, "Leaked Login") && strstr(ser.data, "Reuse A") && strstr(ser.data, "Reuse B"),
+          "audit: findings name leaked and reused logins");
+    buf_free(&ser);
+    arena_wipe(&a);
+
+    CHECK(vault_save(&v, error, sizeof error), "audit: save vault: %s", error);
+    vault_close(&v);
+
+    /* 3. Session checks: audit cmd, format in status/unlock, put_item NUL leaves no orphan item, makekeyfile, empty keyfile clears */
+    session_start(path, "0.8.1");
+    session_set_keyfile(NULL);
+    Arena sa = {0};
+    char kf[600], req[800];
+    snprintf(req, sizeof req, "{\"cmd\":\"unlock\",\"password\":\"%s\"}", PW);
+    Json *r = ask_session(&sa, req, SESSION_FULL);
+    CHECK(r && json_bool(r, "ok") && json_int(r, "format", 0) == 4, "session: unlock returns format 4");
+    r = ask_session(&sa, "{\"cmd\":\"status\"}", SESSION_FILL);
+    CHECK(r && json_bool(r, "ok") && json_int(r, "format", 0) == 4, "session: status returns format 4");
+    r = ask_session(&sa, "{\"cmd\":\"audit\"}", SESSION_FILL);
+    Json *saud = r ? json_get(r, "audit") : NULL;
+    CHECK(r && json_bool(r, "ok") && saud && json_int(saud, "flagged", -1) == 6 && json_int(saud, "leaked", -1) == 2 &&
+          json_int(saud, "reused", -1) == 2 && json_int(saud, "weak", -1) == 3,
+          "session: audit works in SESSION_FILL with exact counts");
+    /* put with U+0000 password must fail AND leave ZERO orphan item behind */
+    r = ask_session(&sa, "{\"cmd\":\"list\"}", SESSION_FULL);
+    size_t before_cnt = r && json_get(r, "items") ? json_count(json_get(r, "items")) : 0;
+    r = ask_session(&sa, "{\"cmd\":\"put\",\"item\":{\"type\":1,\"name\":\"OrphanCheck\",\"login\":{\"username\":\"u\",\"password\":\"a\\u0000b\"}}}", SESSION_FULL);
+    CHECK(r && !json_bool(r, "ok") && strstr(json_string(r, "error") ? json_string(r, "error") : "", "U+0000"),
+          "session: put with NUL refused");
+    r = ask_session(&sa, "{\"cmd\":\"list\"}", SESSION_FULL);
+    size_t after_cnt = r && json_get(r, "items") ? json_count(json_get(r, "items")) : 999;
+    CHECK(after_cnt == before_cnt, "session: failed NUL put leaves zero orphan items (%zu -> %zu)", before_cnt, after_cnt);
+    /* makekeyfile + passwd with keyfile + passwd with empty "" keyfile removes it */
+    snprintf(kf, sizeof kf, "%s/session.key", dir);
+    snprintf(req, sizeof req, "{\"cmd\":\"makekeyfile\",\"path\":\"%s\"}", kf);
+    r = ask_session(&sa, req, SESSION_FULL);
+    CHECK(r && json_bool(r, "ok"), "session: makekeyfile creates 256-bit keyfile");
+    r = ask_session(&sa, req, SESSION_FULL);
+    CHECK(r && !json_bool(r, "ok"), "session: makekeyfile refuses overwrite");
+    snprintf(req, sizeof req, "{\"cmd\":\"passwd\",\"master\":\"%s\",\"password\":\"second strong pass!\",\"keyfile\":\"%s\"}", PW, kf);
+    r = ask_session(&sa, req, SESSION_FULL);
+    CHECK(r && json_bool(r, "ok"), "session: passwd attaches keyfile");
+    r = ask_session(&sa, "{\"cmd\":\"status\"}", SESSION_FULL);
+    CHECK(r && json_bool(r, "hasKeyfile"), "session: status reflects attached keyfile");
+    r = ask_session(&sa, "{\"cmd\":\"passwd\",\"master\":\"second strong pass!\",\"password\":\"third strong pass!!\",\"keyfile\":\"\"}", SESSION_FULL);
+    CHECK(r && json_bool(r, "ok"), "session: passwd with empty keyfile clears keyfile");
+    r = ask_session(&sa, "{\"cmd\":\"status\"}", SESSION_FULL);
+    CHECK(r && !json_bool(r, "hasKeyfile"), "session: status shows keyfile cleared");
+    session_lock();
+    arena_wipe(&sa);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);   /* a crash keeps the failures printed before it */
@@ -3148,6 +3706,10 @@ int main(void)
 #endif
     session_code_cases();
     wait_cases();
+    minimum_cases();
+    suggest_cases();
+    fork_improvements_cases();
+    audit_and_search_cases();
     time_cases();
     long_date_cases();
 #ifdef __linux__

@@ -1,4 +1,4 @@
-/* Generated from palette.json (GUI 4.0.0) by tools/palette.py. Do not edit: run python3 tools/palette.py. */
+/* Generated from palette.json (GUI 4.0.0) by tools/palette.c. Do not edit: run ./build/palette. */
 :root {
   --palette-background: #000000;
   --palette-recessed: #000000;

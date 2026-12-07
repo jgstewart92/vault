@@ -25,11 +25,12 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "0.6.2"
+#define VERSION "0.8.1"
 
 static Vault v;
 static bool unlocked;
-static char vault_path[4600];
+static char vault_path[4600], keyfile_path[4600];
+static const char *active_keyfile(void) { return keyfile_path[0] ? keyfile_path : NULL; }
 static char listed[100][80];   /* the ids of the last list shown, for numbers in interactive use (a merge replaces items, never ids) */
 static size_t listed_count;
 static int64_t last_input;   /* the last line typed (now_s): 15 minutes after it, a prompt gives up while the vault is open */
@@ -127,6 +128,15 @@ static bool ask_secret(const char *prompt, char *out, size_t size)
     return ok;
 }
 
+/* Said on the terminal itself, not stdout: what is made for a master password never goes where output is redirected. */
+static void tell_tty(const char *text)
+{
+    int fd = open("/dev/tty", O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    if (write(fd, text, strlen(text)) < 0) {}
+    close(fd);
+}
+
 /* A new master password typed twice: false (both wiped) when either is not given. */
 static bool ask_twice(const char *prompt, char *a, char *b, size_t size)
 {
@@ -151,7 +161,7 @@ static bool terminal_copy(const char *text, size_t size)
 {
     int fd = open("/dev/tty", O_WRONLY | O_CLOEXEC);
     if (fd < 0) return false;
-    Buf b = {0};
+    Buf b = {.secret = true};
     buf_str(&b, "\033]52;c;");
     base64((const uint8_t *)text, size, &b);
     buf_str(&b, "\a");
@@ -197,7 +207,7 @@ static bool unlock(void)
     for (int attempt = 0; attempt < 3; attempt++) {
         if (session_waiting(vault_path, error, sizeof error)) { fprintf(stderr, "vault: %s\n", error); return false; }   /* asked after it */
         if (!ask_secret("Master password: ", password, sizeof password)) return false;
-        bool ok = session_open(&v, vault_path, password, strlen(password), NULL, error, sizeof error);   /* a wait after wrong ones */
+        bool ok = session_open_kf(&v, vault_path, password, strlen(password), active_keyfile(), NULL, error, sizeof error);   /* a wait after wrong ones */
         wipe(password, sizeof password);
         if (ok) {
             unlocked = true;
@@ -506,6 +516,86 @@ static bool gen_options(int argc, char **argv, GenOptions *o)
     return true;
 }
 
+static void cmd_audit(bool as_json)
+{
+    Arena a = {0};
+    VaultAuditSummary s = {0};
+    Json *out = NULL;
+    if (!vault_audit(&v, &a, &s, &out) || !out) {
+        fprintf(stderr, "vault: password health audit failed\n");
+        arena_wipe(&a);
+        return;
+    }
+    if (as_json) {
+        Buf b = {0};
+        json_write(out, &b, 2);
+        buf_add(&b, "\n", 1);
+        if (b.data) fputs(b.data, stdout);
+        buf_free(&b);
+        arena_wipe(&a);
+        return;
+    }
+    if (!s.logins) {
+        printf("Password health: no active logins with passwords to check.\n");
+        arena_wipe(&a);
+        return;
+    }
+    Json *issues = json_get(out, "issues");
+    size_t nissues = json_count(issues);
+    if (!nissues) {
+        printf("Password health: all %zu active logins look healthy (0 leaked, 0 weak, 0 reused).\n", s.logins);
+        arena_wipe(&a);
+        return;
+    }
+    printf("Password health: %zu logins checked — %zu healthy, %zu leaked, %zu weak, %zu reused (%zu %s)\n",
+           s.logins, s.healthy, s.leaked, s.weak, s.reused, s.reuse_groups, s.reuse_groups == 1 ? "group" : "groups");
+    size_t wn = 4, wu = 4;
+    for (Json *it = issues->child; it; it = it->next) {
+        char nb[200], ub[200];
+        const char *name = marked(NULL, json_string(it, "name"), nb, sizeof nb);
+        const char *user = marked(NULL, json_string(it, "username"), ub, sizeof ub);
+        if (name && strlen(name) > wn) wn = strlen(name);
+        if (user && strlen(user) > wu) wu = strlen(user);
+    }
+    if (wn > 30) wn = 30;
+    if (wu > 24) wu = 24;
+    const bool tty = isatty(1);
+    const char *sep = tty ? " │ " : " | ";
+    printf("\n%-*s%s%-*s%s%s\n", (int)wn, "NAME", sep, (int)wu, "USER", sep, "ISSUES");
+    for (size_t i = 0; i < wn; i++) fputs(tty ? "─" : "-", stdout);
+    fputs(tty ? "─┼─" : "-+-", stdout);
+    for (size_t i = 0; i < wu; i++) fputs(tty ? "─" : "-", stdout);
+    fputs(tty ? "─┼─" : "-+-", stdout);
+    for (int i = 0; i < 36; i++) fputs(tty ? "─" : "-", stdout);
+    putchar('\n');
+    for (Json *it = issues->child; it; it = it->next) {
+        char nb[200], ub[200];
+        const char *name = marked(NULL, json_string(it, "name"), nb, sizeof nb);
+        const char *user = marked(NULL, json_string(it, "username"), ub, sizeof ub);
+        Buf desc = {0};
+        if (json_bool(it, "leaked")) buf_str(&desc, "LEAKED (top-10k)");
+        if (json_bool(it, "short")) { if (desc.size) buf_str(&desc, ", "); buf_str(&desc, "WEAK (<12 chars)"); }
+        if (json_bool(it, "run")) { if (desc.size) buf_str(&desc, ", "); buf_str(&desc, "WEAK (run/repeat)"); }
+        if (json_bool(it, "reused")) {
+            char rhead[64];
+            snprintf(rhead, sizeof rhead, "%sREUSED (x%ld", desc.size ? ", " : "", json_int(it, "reuseCount", 2));
+            buf_str(&desc, rhead);
+            Json *peers = json_get(it, "reusedWith");
+            int k = 0;
+            for (Json *p = peers ? peers->child : NULL; p && k < 3; p = p->next, k++) {
+                char pb[120];
+                const char *pn = marked(NULL, p->type == J_STRING ? p->text : "", pb, sizeof pb);
+                buf_str(&desc, k ? ", " : ": ");
+                if (pn) { size_t l = strlen(pn); buf_add(&desc, pn, l < 40 ? l : 40); }
+            }
+            buf_str(&desc, ")");
+        }
+        printf("%-*.*s%s%-*.*s%s%s\n", (int)wn, (int)wn, name ? name : "", sep, (int)wu, (int)wu, user ? user : "", sep, desc.data ? desc.data : "");
+        buf_free(&desc);
+    }
+    arena_wipe(&a);
+}
+
 static const char *HELP =
     "vault " VERSION ": a password manager kept in one file, with no network\n"
     "\n"
@@ -519,17 +609,19 @@ static const char *HELP =
     "  vault add [login|note]   a new item, asked for field by field\n"
     "  vault edit ITEM       change an item\n"
     "  vault rm ITEM [--purge]  to the trash (or gone for good); vault restore ITEM brings it back\n"
-    "  vault gen [-n 20] [--words 5] [--no-special] [--no-digits] [--no-upper] [--no-lower] [--unambiguous]\n"
+    "  vault gen [-n 20] [--words 8] [--no-special] [--no-digits] [--no-upper] [--no-lower] [--unambiguous]\n"
     "  vault import FILE     Bitwarden JSON (plain or password-protected) or CSV; Firefox, Chrome, Edge, KeePassXC,\n"
     "                        LastPass, 1Password CSV\n"
     "  vault export FILE     Bitwarden JSON, NOT encrypted: delete it after use\n"
     "  vault merge FILE      bring in another copy of this vault (taken to another computer and changed there)\n"
     "  vault save-copy DEST  a copy elsewhere (another disk, a USB stick, a synced folder): the same password opens it\n"
     "  vault check-copy FILE does a copy you kept open, and how it differs from this vault (nothing is written to it)\n"
-    "  vault passwd          change the master password\n"
-    "  vault recovery        make a recovery code: a second way in when the master password is forgotten\n"
+    "  vault passwd [--new-keyfile FILE|--no-keyfile]  change the master password (and optional keyfile)\n"
+    "  vault keyfile-new FILE make a 256-bit keyfile (0600) to pair with the master password\n"
+    "  vault recovery        make a 256-bit post-quantum recovery code (survives password changes)\n"
     "  vault recover         open with the recovery code, then set a new master password\n"
     "  vault check           is the vault whole, and its backups (no password needed)\n"
+    "  vault audit [--json]  offline password health audit (leaked top-10k, weak, reused; never prints passwords)\n"
     "  vault selftest        test vault on this computer; a report to send, with nothing of the vault in it\n"
     "  vault where           which vault file this uses\n"
     "  vault firefox         connect the Firefox extension to this program\n"
@@ -537,12 +629,13 @@ static const char *HELP =
     "ITEM is a name, a few words of it, an id, or a number from the last list.\n"
     "The vault is vault-data/passwords.vault beside this program when that folder exists (a USB stick),\n"
     "else ~/.local/share/vault/passwords.vault; VAULT_FILE or --vault PATH chooses another.\n"
+    "An optional 256-bit keyfile can be bound via --keyfile FILE or VAULT_KEYFILE.\n"
     "Every save also goes into passwords.vault.backups/; a damaged vault opens from the newest good backup.\n";
 
 static bool needs_vault(const char *cmd)
 {
     static const char *const no[] = {"help", "--help", "-h", "init", "gen", "check", "selftest", "where", "firefox", "version", "--version",
-                                     "save-copy", "recover", NULL};
+                                     "save-copy", "recover", "keyfile-new", NULL};
     for (const char *const *n = no; *n; n++) if (!strcmp(cmd, *n)) return false;
     return true;
 }
@@ -587,21 +680,48 @@ static int run(int argc, char **argv)
         return 0;
     }
     if (!strcmp(cmd, "gen")) { GenOptions o; if (!gen_options(argc - 1, argv + 1, &o)) return 2; print_generated(&o); return 0; }
+    if (!strcmp(cmd, "keyfile-new")) {
+        if (argc < 2) { fprintf(stderr, "vault: keyfile-new FILE\n"); return 2; }
+        char error[600];
+        if (!vault_keyfile_make(argv[1], error, sizeof error)) { fprintf(stderr, "vault: %s\n", error); return 1; }
+        printf("Made 256-bit keyfile %s (0600). Keep a backup of it apart from the vault.\n", argv[1]);
+        return 0;
+    }
     if (!strcmp(cmd, "firefox")) return firefox_setup();
     if (!strcmp(cmd, "init")) {
         if (vault_present(vault_path)) { fprintf(stderr, "vault: %s already exists (or its backups do)\n", vault_path); return 1; }
         char a[8192], b[8192], error[600];
         printf("A new vault at %s\nIts master password is the way in. A recovery code (vault recovery) is a second one, for when it is "
-               "forgotten: without one, nothing gets round a forgotten master password.\n", vault_path);
-        if (!ask_twice("Master password: ", a, b, sizeof a)) return 1;
+               "forgotten: without one, nothing gets round a forgotten master password.\nIt needs at least 12 characters. Enter alone "
+               "makes one for you.\n", vault_path);
+        /* the first setup: Enter alone makes one (row 17), shown on the terminal only; the person types it (no clipboard) */
+        bool characters = false;
+        for (;;) {
+            if (!ask_secret("Master password: ", a, sizeof a)) return 1;
+            if (a[0] && strcmp(a, "c") && strcmp(a, "w")) {
+                if (vault_password_ok(a, strlen(a), false, error, sizeof error)) break;
+                fprintf(stderr, "vault: %s\n", error);
+                continue;
+            }
+            if (a[0]) characters = !strcmp(a, "c");
+            char made[200], said[300], shown[1200];
+            if (!master_generate(characters, made, sizeof made, NULL, said, sizeof said)) { fprintf(stderr, "vault: the system gave no random bytes\n"); return 1; }
+            snprintf(shown, sizeof shown, "\n    %s\n\n%s.\nWrite it down or keep it in another password manager now: it is the only way in besides the "
+                     "recovery code. Then type it at the prompt (or your own). Enter alone: another; %s\n\n", made, said,
+                     characters ? "w and Enter: 8 words instead." : "c and Enter: 20 random characters instead.");
+            tell_tty(shown);
+            wipe(made, sizeof made);
+            wipe(shown, sizeof shown);
+        }
+        if (!ask_secret("Again: ", b, sizeof b)) { wipe(a, sizeof a); return 1; }
         if (strcmp(a, b)) { fprintf(stderr, "vault: the two do not match\n"); wipe(a, sizeof a); wipe(b, sizeof b); return 1; }
-        if (strlen(a) < 8) printf("Note: %zu characters is short for a master password\n", strlen(a));
         vault_make_parent(vault_path);
-        bool ok = vault_create(&v, vault_path, a, strlen(a), error, sizeof error);
+        bool ok = vault_create_kf(&v, vault_path, a, strlen(a), active_keyfile(), 0, error, sizeof error);
         wipe(a, sizeof a); wipe(b, sizeof b);
         if (!ok) { fprintf(stderr, "vault: %s\n", error); return 1; }
         unlocked = true;
         printf("Made. `vault recovery` makes a recovery code; `vault import FILE` brings in a Bitwarden export; `vault add` adds one item.\n");
+        if (active_keyfile()) printf("Keyfile bound: %s (keep a backup apart from the vault).\n", active_keyfile());
         /* setup's last step: a copy away from this computer, offered at once; not now is fine */
         char dest[4096], note[5200];
         printf("\nA copy elsewhere keeps the vault when this computer or its disk is lost: a USB stick, another disk, a synced "
@@ -623,9 +743,15 @@ static int run(int argc, char **argv)
         unlocked = true;
         if (v.note[0]) fprintf(stderr, "vault: %s\n", v.note);
         printf("Opened with the recovery code. Now a new master password (the recovery code keeps working):\n");
+        const char *new_kf = active_keyfile();
+        for (int i = 1; i < argc; i++) {
+            if (!strcmp(argv[i], "--new-keyfile") && i + 1 < argc) new_kf = argv[++i];
+            else if (!strcmp(argv[i], "--no-keyfile")) new_kf = NULL;
+            else { fprintf(stderr, "vault recover: unknown %s\n", argv[i]); return 2; }
+        }
         if (!ask_twice("New master password: ", a, b, sizeof a)) return 1;
         bool same = !strcmp(a, b);
-        ok = same && vault_change_password(&v, a, strlen(a), 0, error, sizeof error);
+        ok = same && vault_change_password_kf(&v, a, strlen(a), new_kf, 0, error, sizeof error);
         wipe(a, sizeof a); wipe(b, sizeof b);
         if (!same) { fprintf(stderr, "vault: the two do not match; the master password is as it was (vault recover again)\n"); return 1; }
         if (!ok) { fprintf(stderr, "vault: %s\n", error); return 1; }
@@ -640,9 +766,8 @@ static int run(int argc, char **argv)
             printf("This vault has a recovery code. A new one replaces it: the old one will open only backups made before now.\n");
             if (!ask("Type yes to make a new one: ", answer, sizeof answer) || strcmp(answer, "yes")) { printf("Nothing changed.\n"); return 1; }
         } else
-            printf("A recovery code opens this vault when the master password is forgotten. From now on, this vault opens only in "
-                   "vault 0.5.0 or later: 0.4.4 to 0.4.6 say they cannot read it and leave it as it is, and 0.4.3 and before would "
-                   "take the new file format for damage.\n");
+            printf("A post-quantum (ML-KEM-1024, 256-bit) recovery code opens this vault when the master password is forgotten, "
+                   "and keeps working when you change the master password. Format 4 opens in vault 0.8.0 or later.\n");
         if (!vault_code_new(&v, NULL, 0, code, error, sizeof error)) { fprintf(stderr, "vault: %s\n", error); return 1; }
         printf("\nRecovery code (write it on paper and keep it apart from this computer: whoever has it opens the vault):\n\n"
                "    %s\n\nIt is shown this once, and takes effect once it is written down or printed.\n", code);
@@ -684,6 +809,12 @@ static int run(int argc, char **argv)
         return 0;
     }
     if (!strcmp(cmd, "trash")) { cmd_list(NULL, true); return 0; }
+    if (!strcmp(cmd, "audit")) {
+        bool as_json = argc > 1 && !strcmp(argv[1], "--json");
+        if (argc > 2 || (argc == 2 && !as_json)) { fprintf(stderr, "vault audit: unknown %s\n", argv[1]); return 2; }
+        cmd_audit(as_json);
+        return 0;
+    }
     if ((!strcmp(cmd, "show") || !strcmp(cmd, "reveal")) && argc >= 2) {
         Json *it = item_for(argv[1]);
         if (!it) return 1;
@@ -854,16 +985,25 @@ static int run(int argc, char **argv)
         return 0;
     }
     if (!strcmp(cmd, "passwd")) {
+        const char *new_kf = active_keyfile();
+        for (int i = 1; i < argc; i++) {
+            if (!strcmp(argv[i], "--new-keyfile") && i + 1 < argc) new_kf = argv[++i];
+            else if (!strcmp(argv[i], "--no-keyfile")) new_kf = NULL;
+            else { fprintf(stderr, "vault passwd: unknown %s\n", argv[i]); return 2; }
+        }
         char a[8192], b[8192], error[600];
         if (!v.by_code && !master_again("The master password now")) return 1;
         if (!ask_twice("New master password: ", a, b, sizeof a)) return 1;
         bool same = !strcmp(a, b);
-        bool ok = same && vault_change_password(&v, a, strlen(a), 0, error, sizeof error);
+        bool ok = same && vault_change_password_kf(&v, a, strlen(a), new_kf, 0, error, sizeof error);
         wipe(a, sizeof a); wipe(b, sizeof b);
         if (!same) { fprintf(stderr, "vault: the two do not match; nothing changed\n"); return 1; }
         if (!ok) { fprintf(stderr, "vault: %s\n", error); return 1; }
+        if (new_kf) snprintf(keyfile_path, sizeof keyfile_path, "%s", new_kf);
+        else keyfile_path[0] = 0;
         printf("Changed. Backups made before now still open with the old password.\n");
-        if (error[0]) printf("%s (vault recovery).\n", error);   /* the recovery code dropped */
+        if (vault_has_code(&v)) printf("The post-quantum recovery code was re-wrapped for the new key and keeps working.\n");
+        if (error[0]) printf("%s (vault recovery).\n", error);   /* legacy format 2 recovery code dropped */
         return 0;
     }
     fprintf(stderr, "vault: unknown command \"%s\" (vault help)\n", cmd);
@@ -897,7 +1037,7 @@ static int interactive(void)
         for (char *t = strtok(line, " "); t && argc < 16; t = strtok(NULL, " ")) argv[argc++] = t;
         if (!argc) continue;   /* spaces alone */
         bool command = needs_vault(argv[0]) ? false : true;
-        static const char *const known[] = {"list", "ls", "find", "trash", "show", "reveal", "get", "copy", "code", "add",
+        static const char *const known[] = {"list", "ls", "find", "trash", "audit", "show", "reveal", "get", "copy", "code", "add",
                                             "edit", "rm", "restore", "import", "export", "merge", "passwd", "save-copy", "check-copy", "recovery", NULL};
         for (const char *const *k = known; *k; k++) if (!strcmp(argv[0], *k)) command = true;
         if (!command) {   /* a few words: find them */
@@ -991,13 +1131,14 @@ static int native_host(void)
 {
     setvbuf(stdin, NULL, _IONBF, 0);   /* poll looks at the pipe: nothing may wait in stdio's buffer */
     session_start(vault_path, VERSION);
+    session_set_keyfile(active_keyfile());
     for (;;) {
-        Buf in = {0};
+        Buf in = {.secret = true};
         bool timed_out;
         bool got = read_message(&in, session_unlocked() ? 30000 : -1, &timed_out);
         session_tick();
         if (!got) { buf_free(&in); if (timed_out) continue; break; }
-        Buf out = {0};
+        Buf out = {.secret = true};
         session_request(in.data, in.size, false, &out);
         buf_free(&in);
         send_message(&out);
@@ -1015,8 +1156,17 @@ int main(int argc, char **argv)
     setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});
     setvbuf(stdout, out_buffer, isatty(1) ? _IOLBF : _IOFBF, sizeof out_buffer);
     int first = 1;
-    if (argc > 2 && !strcmp(argv[1], "--vault")) { snprintf(vault_path, sizeof vault_path, "%s", argv[2]); first = 3; }
-    else vault_default_path(vault_path, sizeof vault_path);
+    bool vault_given = false, kf_given = false;
+    while (first + 1 < argc) {
+        if (!strcmp(argv[first], "--vault")) { snprintf(vault_path, sizeof vault_path, "%s", argv[first + 1]); vault_given = true; first += 2; }
+        else if (!strcmp(argv[first], "--keyfile")) { snprintf(keyfile_path, sizeof keyfile_path, "%s", argv[first + 1]); kf_given = true; first += 2; }
+        else break;
+    }
+    if (!vault_given) vault_default_path(vault_path, sizeof vault_path);
+    if (!kf_given) {
+        const char *env_kf = getenv("VAULT_KEYFILE");
+        if (env_kf && *env_kf) snprintf(keyfile_path, sizeof keyfile_path, "%s", env_kf);
+    }
     vault_real_path(vault_path, vault_path, sizeof vault_path);
     /* Firefox starts a native host with the manifest's path and the extension's id */
     if (argc > first && (!strcmp(argv[first], "native-host") || strstr(argv[first], "native-messaging-hosts") ||

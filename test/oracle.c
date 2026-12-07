@@ -2,6 +2,7 @@
    that matters, the same answer from both, for SHA-1/256/512, SHA-3, SHAKE, HMAC, PBKDF2, HKDF-Expand, AES-256-CBC, BLAKE2b,
    ChaCha20-Poly1305, HChaCha20 (through OpenSSL's raw ChaCha20), Argon2id and ML-KEM-1024. */
 #include "crypto.h"
+#include "crypto_pq.h"
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/kdf.h>

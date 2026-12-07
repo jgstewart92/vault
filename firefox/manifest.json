@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Vault",
-  "version": "0.3.6",
+  "version": "0.4.1",
   "description": "Fills logins from your own encrypted vault file, with no network: the vault program on a computer, the extension itself on Android.",
   "browser_specific_settings": {
     "gecko": {

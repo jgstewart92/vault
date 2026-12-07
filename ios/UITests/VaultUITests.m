@@ -318,14 +318,15 @@ static void enroll_face(BOOL on)
     XCTAssertTrue([app.alerts[@"One more step: a copy elsewhere"] waitForExistenceWithTimeout:30], @"no copy offered at setup");
     [self shot:@"a copy offered at setup"];
     [app.alerts[@"One more step: a copy elsewhere"].buttons[@"Not now"] tap];
+    // the note stands where the count does (ListController's reload), so no "Nothing here yet" under it; on the
+    // iPhone it stays there until a search (the search below shows "3 items")
     [self see:@"Not now: the menu's Save a copy elsewhere makes one later."];
-    [self see:@"Nothing here yet"];
     [self shot:@"empty"];
 
     [self newLogin:@"Example" user:@"alice@example.com" password:@"pw-Example-1" address:@"https://example.com" again:NO];
     [self newLogin:@"Local" user:@"alice-local" password:@"pw-Local-3" address:@"http://localhost:8765" again:NO];
     [self newLogin:@"Bank" user:@"bob" password:@"pw-Bank-2" address:@"https://bank.example" again:YES];
-    [self see:@"3 items"];
+    for (NSString *name in @[@"Example", @"Local", @"Bank"]) XCTAssertTrue([app.staticTexts[name].firstMatch waitForExistenceWithTimeout:10], @"no row %@", name);
     [self shot:@"three logins"];
 
     // one login: hidden until shown, a copy, a new password with the old one kept, the trash and back
@@ -616,7 +617,7 @@ static void enroll_face(BOOL on)
     XCTAssertTrue([shown waitForExistenceWithTimeout:60], @"no code shown");
     [self shot:@"the recovery code, shown once"];
     NSString *code = nil;
-    NSRegularExpression *rx = [NSRegularExpression regularExpressionWithPattern:@"[0-9A-Z]{4}(-[0-9A-Z]{4}){7}" options:0 error:nil];
+    NSRegularExpression *rx = [NSRegularExpression regularExpressionWithPattern:@"[0-9A-Z]{4}(-[0-9A-Z]{4}){7,13}" options:0 error:nil];
     for (XCUIElement *t in shown.staticTexts.allElementsBoundByIndex) {
         NSTextCheckingResult *m = [rx firstMatchInString:t.label options:0 range:NSMakeRange(0, t.label.length)];
         if (m) { code = [t.label substringWithRange:m.range]; break; }

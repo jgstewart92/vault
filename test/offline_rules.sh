@@ -38,7 +38,7 @@ fi
 # C: no object of the core or the programs calls a network function
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-for f in vault json tools crypto session nfc selftest cli; do
+for f in vault json tools crypto crypto_pq session nfc selftest cli; do
     cc -std=c23 -D_GNU_SOURCE -I. --embed-dir=. -c "$f.c" -o "$tmp/$f.o" || fail "$f.c does not compile here"
 done
 # the entry points for Android (JNI) and WebAssembly (WASI) need their own toolchains: read for the same calls

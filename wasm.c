@@ -57,14 +57,3 @@ EXPORT("vault_import") int vault_import(const char *data, size_t length, const c
 EXPORT("vault_report") const char *vault_report(void) { return report; }
 
 EXPORT("vault_tick") void vault_tick(void) { session_tick(); }
-
-/* ML-KEM-1024 encapsulation (FIPS 203), for a page whose Web Crypto has none: ek (1568 bytes) in, the ciphertext
-   (1568 bytes) and the shared key (32 bytes) out, in memory from vault_alloc; 1 on success, 0 for an ek of the wrong
-   length or one failing the modulus check, or no random bytes. The caller wipes the key with vault_free. c and key
-   come with their sizes, which must be 1568 and 32: memory 0 is a real address here (vault's data starts at 1024),
-   so a failed vault_alloc passed on, or a short buffer, would otherwise be written over without a fault. */
-EXPORT("mlkem1024_encaps") int wasm_mlkem1024_encaps(const uint8_t *ek, size_t ek_size, uint8_t *c, size_t c_size, uint8_t *key, size_t key_size)
-{
-    if (!ek || !c || !key || c_size != MLKEM1024_CT || key_size != MLKEM1024_SS) return 0;
-    return mlkem1024_encaps(ek, ek_size, c, key) ? 1 : 0;
-}

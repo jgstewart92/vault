@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPEC row 12: what an attacker reads in the packages people install, checked on the built files, not the sources.
+# Package check: what an attacker reads in the packages people install, checked on the built files, not the sources.
 # package_check.sh APK VAULT VAULT_GUI FOXDIR (FOXDIR: the extension's files, e.g. the .xpi unpacked). Each rule fails
 # naming what it found. Needs ANDROID_HOME (aapt2, dexdump of build-tools 37.0.0), readelf, jq.
 set -eu

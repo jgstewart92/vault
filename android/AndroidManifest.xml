@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.jste.vault" android:versionCode="31" android:versionName="0.6.2">
+    package="org.jste.vault" android:versionCode="34" android:versionName="0.8.1">
     <!-- No INTERNET permission: the app cannot reach any network. -->
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36"/>
     <!-- Fingerprint unlock (Android 9 and up). -->

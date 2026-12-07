@@ -1,0 +1,182 @@
+/* tools/gen_wordlists.c: Generate deterministic, relocation-free C headers (wordlist_eff.h, common_passwords.h)
+   from data/eff_large_wordlist.txt and data/10k-most-common.txt. Pure C23, zero external dependencies. */
+#include <ctype.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static void find_root(char root[PATH_MAX])
+{
+    char exe[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        char *slash = strrchr(exe, '/');
+        if (slash) {
+            *slash = '\0';
+            char *parent = strrchr(exe, '/');
+            if (parent && strcmp(parent + 1, "build") == 0) {
+                *parent = '\0';
+                snprintf(root, PATH_MAX, "%s", exe[0] ? exe : "/");
+                return;
+            }
+        }
+    }
+    if (!getcwd(root, PATH_MAX)) snprintf(root, PATH_MAX, ".");
+}
+
+static int cmp_strptr(const void *a, const void *b)
+{
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
+static bool write_pool_header(const char *path, const char *guard, const char *prefix,
+                              const char *prefix_lower, char **entries, size_t count, const char *comment)
+{
+    size_t pool_len = 0;
+    for (size_t i = 0; i < count; i++) pool_len += strlen(entries[i]) + 1;
+    uint8_t *pool = malloc(pool_len ? pool_len : 1);
+    uint32_t *offs = malloc((count ? count : 1) * sizeof(uint32_t));
+    if (!pool || !offs) { free(pool); free(offs); return false; }
+
+    size_t pos = 0;
+    for (size_t i = 0; i < count; i++) {
+        size_t len = strlen(entries[i]);
+        offs[i] = (uint32_t)pos;
+        memcpy(pool + pos, entries[i], len);
+        pos += len;
+        pool[pos++] = 0;
+    }
+
+    char tmp[PATH_MAX + 16];
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) { free(pool); free(offs); return false; }
+
+    fprintf(f, "#ifndef %s\n#define %s\n/* %s */\n#include <stdint.h>\n", guard, guard, comment);
+    fprintf(f, "enum { %s_COUNT = %zu };\n", prefix, count);
+    fprintf(f, "static const unsigned char %s_POOL[%zu] = {\n", prefix, pool_len);
+    for (size_t i = 0; i < pool_len; i += 24) {
+        fprintf(f, "    ");
+        size_t lim = i + 24 < pool_len ? i + 24 : pool_len;
+        for (size_t j = i; j < lim; j++) fprintf(f, "%u%s", (unsigned)pool[j], j + 1 < lim ? "," : ",\n");
+    }
+    fprintf(f, "};\nstatic const uint32_t %s_OFF[%zu] = {\n", prefix, count);
+    for (size_t i = 0; i < count; i += 16) {
+        fprintf(f, "    ");
+        size_t lim = i + 16 < count ? i + 16 : count;
+        for (size_t j = i; j < lim; j++) fprintf(f, "%u%s", offs[j], j + 1 < lim ? "," : ",\n");
+    }
+    fprintf(f, "};\nstatic inline const char *%s_at(uint32_t i) { return (const char *)(%s_POOL + %s_OFF[i]); }\n#endif\n",
+            prefix_lower, prefix, prefix);
+
+    bool ok = !ferror(f) && fclose(f) == 0 && rename(tmp, path) == 0;
+    if (!ok) unlink(tmp);
+    free(pool);
+    free(offs);
+    return ok;
+}
+
+static void trim_inplace(char *s)
+{
+    size_t len = strlen(s);
+    while (len > 0 && isspace((unsigned char)s[len - 1])) s[--len] = '\0';
+    size_t lead = 0;
+    while (s[lead] && isspace((unsigned char)s[lead])) lead++;
+    if (lead) memmove(s, s + lead, len - lead + 1);
+}
+
+static bool is_ascii_printable(const char *s)
+{
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c < 0x20 || c > 0x7e) return false;
+    }
+    return true;
+}
+
+int main(void)
+{
+    char root[PATH_MAX], path[PATH_MAX + 64], out[PATH_MAX + 64];
+    find_root(root);
+
+    /* 1. EFF Large Wordlist */
+    snprintf(path, sizeof path, "%s/data/eff_large_wordlist.txt", root);
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "gen_wordlists: cannot open %s\n", path); return 1; }
+    char **eff = NULL;
+    size_t eff_n = 0, eff_cap = 0;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        trim_inplace(line);
+        if (!*line) continue;
+        char *tab = strchr(line, '\t');
+        if (!tab || strchr(tab + 1, '\t') != NULL || !is_ascii_printable(tab + 1) || !tab[1]) {
+            fprintf(stderr, "gen_wordlists: unexpected EFF line: %s\n", line);
+            fclose(f);
+            return 1;
+        }
+        if (eff_n == eff_cap) {
+            eff_cap = eff_cap ? eff_cap * 2 : 8192;
+            eff = realloc(eff, eff_cap * sizeof(char *));
+            if (!eff) { fclose(f); return 1; }
+        }
+        eff[eff_n++] = strdup(tab + 1);
+    }
+    fclose(f);
+    if (eff_n != 7776) {
+        fprintf(stderr, "gen_wordlists: expected 7776 EFF words, got %zu\n", eff_n);
+        return 1;
+    }
+    snprintf(out, sizeof out, "%s/wordlist_eff.h", root);
+    if (!write_pool_header(out, "VAULT_WORDLIST_EFF_H", "EFF_WORD", "eff_word", eff, eff_n,
+                           "Generated by tools/gen_wordlists.c from data/eff_large_wordlist.txt (EFF Large Wordlist, CC-BY-3.0).")) {
+        fprintf(stderr, "gen_wordlists: failed to write %s\n", out);
+        return 1;
+    }
+    for (size_t i = 0; i < eff_n; i++) free(eff[i]);
+    free(eff);
+
+    /* 2. SecLists top 10k leaked password blocklist */
+    snprintf(path, sizeof path, "%s/data/10k-most-common.txt", root);
+    f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "gen_wordlists: cannot open %s\n", path); return 1; }
+    char **common = NULL;
+    size_t com_n = 0, com_cap = 0;
+    while (fgets(line, sizeof line, f)) {
+        trim_inplace(line);
+        size_t len = strlen(line);
+        if (len < 4 || !is_ascii_printable(line)) continue;
+        for (size_t i = 0; i < len; i++) line[i] = (char)tolower((unsigned char)line[i]);
+        if (com_n == com_cap) {
+            com_cap = com_cap ? com_cap * 2 : 16384;
+            common = realloc(common, com_cap * sizeof(char *));
+            if (!common) { fclose(f); return 1; }
+        }
+        common[com_n++] = strdup(line);
+    }
+    fclose(f);
+    qsort(common, com_n, sizeof(char *), cmp_strptr);
+    size_t uniq = 0;
+    for (size_t i = 0; i < com_n; i++) {
+        if (uniq > 0 && strcmp(common[uniq - 1], common[i]) == 0) { free(common[i]); continue; }
+        common[uniq++] = common[i];
+    }
+    snprintf(out, sizeof out, "%s/common_passwords.h", root);
+    if (!write_pool_header(out, "VAULT_COMMON_PASSWORDS_H", "COMMON_PW", "common_pw", common, uniq,
+                           "Generated by tools/gen_wordlists.c from data/10k-most-common.txt (SecLists, MIT).")) {
+        fprintf(stderr, "gen_wordlists: failed to write %s\n", out);
+        return 1;
+    }
+    for (size_t i = 0; i < uniq; i++) free(common[i]);
+    free(common);
+
+    printf("gen_wordlists: EFF=%zu words, common=%zu entries\n", eff_n, uniq);
+    return 0;
+}

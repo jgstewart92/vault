@@ -1,8 +1,11 @@
-/* The published test vectors of each standard the vault uses. */
+/* The published test vectors of each standard the vault uses. Runs in the top folder, or VAULT_TEST_ROOT (the iOS
+   Simulator starts it elsewhere): reads test/acvp there. */
 #include "crypto.h"
+#include "crypto_pq.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int failures, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -164,27 +167,12 @@ static void mlkem_edges(void)
     uint8_t k3[32];
     CHECK(mlkem1024_keypair(ek, dk) && mlkem1024_encaps(ek, sizeof ek, c, k2) && mlkem1024_decaps(dk, sizeof dk, c, MLKEM1024_CT, k3) &&
           !memcmp(k2, k3, 32), "random keypair and encaps: both sides share the key");
-
-    /* the key the page made with core.wasm's mlkem1024_encaps export (test/wasm.html), for the first keyGen row's ek:
-       only in the WebAssembly run, where the page puts it in */
-    FILE *js = fopen("test/mlkem-js.bin", "rb");
-    if (js) {
-        uint8_t got[MLKEM1024_CT + 32];
-        size_t n = fread(got, 1, sizeof got, js);
-        fclose(js);
-        FILE *f = vector_file("mlkem1024-keygen.txt");
-        char *x[5];
-        bool row = next_row(f, x, 5);
-        if (f) fclose(f);
-        size_t dn = row ? unhex(x[4], va) : 0;
-        CHECK(n == sizeof got && mlkem1024_decaps(va, dn, got, MLKEM1024_CT, k3) && !memcmp(k3, got + MLKEM1024_CT, 32),
-              "mlkem: the core.wasm export's encapsulation decapsulates to its key");
-        if (n == sizeof got && !memcmp(k3, got + MLKEM1024_CT, 32)) printf("mlkem: the core.wasm export's encapsulation decapsulates to its key\n");
-    }
 }
 
 int main(void)
 {
+    const char *at = getenv("VAULT_TEST_ROOT");
+    if (at && *at && chdir(at)) return 2;
     uint8_t out[1024];
     const char *abc = "abc", *two = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
     char *million = malloc(1000000);

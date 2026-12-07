@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 void session_start(const char *vault_path, const char *version);
+void session_set_keyfile(const char *keyfile_path);
 /* Which commands a caller gets. SESSION_FILL: the fill-and-save set, for the Firefox extension talking to the vault
    program. SESSION_FULL: also what only the apps use (list, show, edit and delete items; export; the vault key, and
    unlock with a kept key; a self-test folder). SESSION_OWN: the Firefox extension holding its own vault (Firefox for
@@ -25,7 +26,7 @@ void session_lock(void);
    (tools.h import_text_password) and the caller asks for it, then calls again. */
 bool session_import(const char *data, size_t length, const char *password, bool *ask, char *report, size_t size);
 
-/* Growing waits after wrong secrets (SPEC.md row 15), for every front end: after 5 wrong master passwords or recovery
+/* Growing waits after wrong secrets, for every front end: after 5 wrong master passwords or recovery
    codes in a row, each further try waits first, 30 s, doubling, at most 1 hour, counted in PATH.wait beside the vault.
    session_open opens with the password (code NULL) or the recovery code (password ignored) unless a wait is running,
    which it says in error ("Wrong 6 times. Next try at 14:32:10", the local clock) without trying; a wrong secret is
@@ -33,6 +34,7 @@ bool session_import(const char *data, size_t length, const char *password, bool 
    unlock the platform vouched for (fingerprint, Face ID: their own lockouts). */
 #include "vault.h"
 bool session_open(Vault *v, const char *vault_path, const char *password, size_t password_size, const char *code, char *error, size_t error_size);
+bool session_open_kf(Vault *v, const char *vault_path, const char *password, size_t password_size, const char *keyfile, const char *code, char *error, size_t error_size);
 bool session_waiting(const char *vault_path, char *said, size_t size);   /* a wait running: true, and said as above */
 void session_right(const char *vault_path);
 /* The clocks session.c reads, in seconds: the wall clock (time()) and one that counts from the device's start, sleep

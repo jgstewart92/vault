@@ -1,15 +1,23 @@
 # vault
 
-A password manager that keeps everything in one encrypted file on your own devices and never goes online. The file
-holds Bitwarden's export format inside XChaCha20-Poly1305, under a key derived from the master password by Argon2id
-(256 MiB, 3 passes, 4 lanes). A recovery code, once made, opens the file alone when the master password is forgotten.
-Every save writes a backup, then a new file that is read back before it replaces the old one; a damaged file opens from
-its newest good backup. This is vault 0.6.2.
+A local-first, post-quantum password manager built to give an individual maximum control over their own passwords:
+everything lives in one encrypted file on your own devices, with no cloud, no account, no subscription, no telemetry,
+and no network code at all (proven on every build by `test/offline_rules.sh`).
 
-The core is C23 with no library beyond the C library: vault.c (the file), crypto.c (the primitives), json.c, tools.c
-(address matching, import and export, the password generator, authenticator codes), nfc.c (passwords keyed in
-Unicode's NFC form), session.c (the requests every app makes) and selftest.c (the self-test each app runs on its
-device). Every front end uses this one core.
+The file (format 4, `vaultv4`, fully documented in `FORMAT.md` so you are never locked into this program) holds
+Bitwarden's JSON export format padded to 16 KiB multiples inside XChaCha20-Poly1305, under a random 256-bit data key
+wrapped by parallel 4-lane Argon2id (256 MiB, 3 passes, 4 lanes; optional 256-bit keyfile). A 256-bit post-quantum
+ML-KEM-1024 recovery code, once made, opens the file alone if the master password is forgotten and survives routine
+master password changes. Every save writes a backup, then a new file that is read back before it replaces the old one; a
+damaged file opens from its newest good backup. This is vault 0.8.1, with offline Password Health Audit (`vault audit`,
+GUI `Ctrl+H`, Android Menu > Password health audit, Firefox Health), GUI and Android 256-bit keyfile support, live TOTP
+remaining-seconds bars, bit-for-bit reproducible builds, and dual classical + post-quantum release signatures.
+
+The core is C23 with no library beyond the C library (plus POSIX threads for parallel Argon2id on Unix): vault.c (the
+file), crypto.c (symmetric primitives and parallel Argon2id), crypto_pq.c (SHA-3, SHAKE, ML-KEM-1024), json.c (JSON and
+page-locked secret buffers), tools.c (address matching, import and export, EFF Large Wordlist passphrase and password
+generator, authenticator codes), nfc.c (Unicode NFC normalization), session.c (the requests every app makes) and
+selftest.c (the self-test each app runs on its device). Every front end uses this one core.
 
 FORMAT.md describes the vault file for anyone writing their own reader. THREATS.md says what vault protects and what it
 does not.
@@ -28,7 +36,7 @@ All of them open the same vault file, so a copy moves between devices by any mea
 guide shipped beside the programs.
 
 peers/ holds the files the window shares with other programs: the C compiler flags (c23.mk), a small SDL3 view layer
-(ctg) and the color palette from which tools/palette.py writes each platform's palette file. A computer that keeps
+(ctg) and the color palette from which tools/palette.c writes each platform's palette file. A computer that keeps
 them elsewhere names them in a local.mk beside the Makefile (C23_MK, CTG, UI, PALETTE_JSON; it may set ANDROID_HOME and
 JAVA_HOME too).
 
@@ -63,7 +71,7 @@ with no project file, runs both test programs inside an iPhone simulator, then i
 
 runs every test on Linux and stops at the first failure. Each step prints its name with PASS and a count, or FAIL
 lines naming what broke. Besides the build tools above it needs OpenSSL's libcrypto and the reference `argon2` command
-(both used as oracles), Firefox (run headless, offline, on a scratch profile), jq, python3, a JDK 17 (javac) and the
+(both used as oracles), Firefox (run headless, offline, on a scratch profile), jq, a JDK 17 (javac) and the
 WebAssembly tools; pass NDK_BIN=/usr/bin to use the system's clang for WebAssembly. The last step plants faults in
 copies of the code (test/mutants.sh) and checks that a test catches each one, which takes the longest.
 
@@ -91,6 +99,8 @@ What the tests check:
 - android/test: the Android app's sign-in form reading, its own windows kept out of other autofill services, and the
   no-keyboard case, checked from the sources without a phone.
 - offline_rules.sh: no app asks for the network and no code reaches for it.
+- docs_check.sh: no stale or mismatched release-key fingerprints in documentation, Android pinned-browser docs match
+  `android/src/org/jste/vault/Form.java`, and `wasm.c` exports only `vault_*` symbols.
 - repro.sh: every shipped file (the terminal program, the window, the WebAssembly core, the extension and its source
   zip, the unsigned Android app) built twice from clean in two folders comes out the same, byte for byte, and names no
   folder of the computer that built it.
@@ -103,17 +113,15 @@ What the tests check:
 ## How to check a download
 
 A release holds `vault`, `vault-gui`, `vault-android.apk`, `vault-firefox-VERSION.xpi`, `README.txt`, `SHA256SUMS`,
-`SHA256SUMS.sig` and `SHA256SUMS.pq.sig`. The keys that sign them are published in this repository, in
-`release-key/public.txt`: take that file from here, not from the download (a key that came with the files proves
-nothing). It names three keys:
+`SHA256SUMS.sig` and `SHA256SUMS.pq.sig`. The single source of truth for the release keys is `release-key/public.txt`
+in this repository: take that file from here, not from the download (a key that came with the files proves nothing).
+`release-key/public.txt` lists three keys (fingerprints are not duplicated here so docs cannot drift from it):
 
-- the checksum key, which signs `SHA256SUMS` into `SHA256SUMS.sig`: OpenSSH Ed25519, fingerprint
-  `SHA256:9x1KN9h1hc9a+wobgHkKT5efqckzTuMGUfrJ0kNd1A0` (`ssh-keygen -lf` on its line gives it);
-- the post-quantum checksum key, which signs `SHA256SUMS` into `SHA256SUMS.pq.sig`: OpenSSH `ssh-mldsa44-ed25519`
-  (ML-DSA-44 and Ed25519 together; a forger has to break both), on the `ssh-mldsa44-ed25519` line of `public.txt`.
-  Checking it needs OpenSSH 10.6 or later (`ssh -V`); with an older one, the Ed25519 check is the one you have;
-- the Android signing certificate, SHA-256
-  `B0:02:F5:E4:43:28:AA:60:48:64:BE:71:99:07:E5:76:22:CF:07:86:34:6C:D6:C1:4F:EE:1A:D9:7E:60:8B:DB`.
+- the checksum key (`ssh-ed25519` line), which signs `SHA256SUMS` into `SHA256SUMS.sig` (`ssh-keygen -lf` shows its
+  fingerprint);
+- the post-quantum checksum key (`ssh-mldsa44-ed25519` line), which signs `SHA256SUMS` into `SHA256SUMS.pq.sig`
+  (ML-DSA-44 and Ed25519 together; a forger has to break both; checking it needs OpenSSH 10.6 or later);
+- the Android signing certificate (`SHA256:` line in `release-key/public.txt`).
 
 In the folder with the downloaded files and `public.txt`:
 
@@ -149,17 +157,20 @@ THREATS.md has the whole list. In short, vault does not protect against:
 - a weak or reused master password: a copied file can be attacked offline, and Argon2id slows guessing but cannot stop
   it;
 - a forgotten master password when no recovery code was made, or a recovery code someone else finds;
-- swap written to disk unencrypted: the open vault is kept out of swap as far as the system allows one program, but the
-  key derivation's memory is not;
+- swap written to disk unencrypted: the open vault and temporary secret buffers are page-locked (`mlock`, `MADV_DONTDUMP`,
+  `MADV_WIPEONFORK`) as far as the system allows one program, and Argon2id's 256 MiB workspace is marked non-dumpable
+  and wipe-on-fork, though not `mlock`ed;
 - the apps' own text fields and key stores, which hold the master password as Java, Objective-C or JavaScript strings
   that cannot be wiped;
 - losing the only device that holds the vault: keep a copy elsewhere (vault says when one is due);
-- the file's size, which tells roughly how much the vault holds.
+- coarse vault size in 16 KiB buckets (format 4 pads plaintext to 16 KiB multiples to hide exact size and single edits).
 
 A login is offered on its own host and the hosts under it, with no Public Suffix List: a login saved for
 login.example.com is not offered on www.example.com. The iPhone's AutoFill unlocks only with the key kept in the
-Keychain behind Face ID, as an extension has too little memory for the key derivation. On Android no browser's
-certificate is pinned, so logins for web sites are not offered inside browsers, only an app's login in that app.
+Keychain behind Face ID, as an extension has too little memory for the key derivation. On Android, four browsers'
+signing certificates are currently pinned in `android/src/org/jste/vault/Form.java` (Chrome, Firefox, Samsung Internet,
+and HeyTap's browser); the other listed browsers remain unpinned until their signing certificates are added, so web logins are offered only in
+those four pinned browsers (any other app receives only its own `androidapp://` logins).
 
 ## Reporting a security problem
 
@@ -182,4 +193,6 @@ security advisory). Do not open a public issue for it. Say what you found, how t
 
 vault is under the Mozilla Public License 2.0: LICENSE. nfc_tables.h is derived from Unicode's data files
 (UnicodeData.txt, DerivedNormalizationProps.txt) and test/unicode/NormalizationTest.txt is Unicode's own; their notice
-is in LICENSE-UNICODE. test/acvp holds NIST's test vectors (test/acvp/SOURCE.txt).
+is in LICENSE-UNICODE. wordlist_eff.h (EFF Large Wordlist, CC-BY-3.0) and common_passwords.h (SecLists top 10,000, MIT)
+are generated from data/ by tools/gen_wordlists.c (build/gen_wordlists); their notices and sources are in LICENSE-WORDLISTS and
+data/SOURCE.txt. test/acvp holds NIST's test vectors (test/acvp/SOURCE.txt).

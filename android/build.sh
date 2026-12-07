@@ -42,7 +42,7 @@ for abi in $abis; do
     mkdir -p "$work/lib/$abi"
     "$toolchain/$compiler" -std=c23 -D_GNU_SOURCE -O2 -ffp-contract=off -fPIC -shared -Wall -Wextra -Werror \
         -fstack-protector-strong -D_FORTIFY_SOURCE=2 -I"$root" \
-        "$root/vault.c" "$root/json.c" "$root/tools.c" "$root/crypto.c" "$root/session.c" "$root/nfc.c" "$root/selftest.c" \
+        "$root/vault.c" "$root/json.c" "$root/tools.c" "$root/crypto.c" "$root/crypto_pq.c" "$root/session.c" "$root/nfc.c" "$root/selftest.c" \
         "$root/android/bridge.c" -lm \
         -Wl,-soname,libvault.so,-z,defs,-z,max-page-size=16384 -o "$work/lib/$abi/libvault.so"
 done

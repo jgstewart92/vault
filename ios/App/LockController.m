@@ -6,13 +6,25 @@
 #import "Ui.h"
 #import "Core.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <time.h>
+
+/** The first setup's "Make one for me": the core makes it ("suggest"); it is shown on this screen only,
+ *  never on the pasteboard, and Use this password puts it in the two fields: only Make makes the vault. MADE_SECONDS after
+ *  it was made it is wiped, with the fields that hold it, and the screen shows only Resume, which makes a new one. */
+static const double MADE_SECONDS = 300;
+static double nowSeconds(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e9; }   // counts sleep, as a phone left lying does
 
 @implementation LockController {
-    NSString *mode;   // "start", "make" or "lock"
+    NSString *mode;   // "start", "make", "resume" or "lock"
     UIStackView *column;
     UIScrollView *scroll;
     UILabel *status;
     BOOL triedFaceID;
+    NSString *made, *madeSaid;
+    BOOL madeChars, madeAgain;
+    double madeAt;
+    NSTimer *madeTimer;
+    UITextField *madeA, *madeB;
 }
 
 + (instancetype)startScreen { LockController *c = [self new]; c->mode = @"start"; return c; }
@@ -87,18 +99,26 @@ static void showList(NSString *note, BOOL warns)
         [column addArrangedSubview:[Ui label:@"A vault file is passwords.vault from the desktop vault or another phone, brought here through Files "
                                              "(a cable, AirDrop, a USB stick). Nothing in this app goes online."
                                          font:[Ui small] color:[Ui secondary]]];
+    } else if ([mode isEqualToString:@"resume"]) {   // the time ran out: nothing but Resume
+        self.title = @"";
+        [column addArrangedSubview:[Ui button:@"Resume" action:^{ LockController *s = weak; s->mode = @"make"; s->madeAgain = YES; [s build]; }]];
+        return;
     } else if ([mode isEqualToString:@"make"]) {
         self.title = @"A new vault";
-        [column addArrangedSubview:[Ui label:@"Its master password is the only way in: nothing can recover a forgotten one."
+        [column addArrangedSubview:[Ui label:@"Its master password is the only way in: nothing can recover a forgotten one. It needs at least 12 characters."
                                          font:[Ui body] color:[Ui secondary]]];
         // not marked as a new password: iOS would offer one of its own and keep it in iCloud Keychain
         UITextField *a = [Ui field:@"Master password" secret:YES], *b = [Ui field:@"Again" secret:YES];
+        madeA = a;
+        madeB = b;
         [column addArrangedSubview:a];
         [column addArrangedSubview:b];
+        [self madeRows];
         [column addArrangedSubview:[Ui button:@"Make" action:^{
             NSString *p = a.text ?: @"", *q = b.text ?: @"";
             if (!p.length) { [weak say:@"Type a master password." color:[Ui error]]; return; }
             if (![p isEqualToString:q]) { [weak say:@"The two do not match." color:[Ui error]]; return; }
+            [weak madeForget:NO];
             a.text = @"";
             b.text = @"";
             [weak say:@"Making the vault (a few seconds)…" color:[Ui secondary]];
@@ -108,6 +128,7 @@ static void showList(NSString *note, BOOL warns)
             }];
         }]];
         [a becomeFirstResponder];
+        if (madeAgain) { madeAgain = NO; [self madeFresh]; }
     } else {
         self.title = @"Vault is locked";
         UITextField *pw = [Ui field:@"Master password" secret:YES];
@@ -124,6 +145,72 @@ static void showList(NSString *note, BOOL warns)
         [column addArrangedSubview:[Ui button:@"Self-test (a report to send)" action:^{
             [weak.navigationController pushViewController:[SelftestController new] animated:NO];
         }]];
+}
+
+/** The made password's rows under the two fields: Make one for me (Another), the kind, and once made the password, its
+ *  bits, the reminder and Use this password. Built again on each change. */
+- (void)madeRows
+{
+    __weak LockController *weak = self;
+    [column addArrangedSubview:[Ui button:made.length ? @"Another" : @"Make one for me" action:^{ [weak madeFresh]; }]];
+    [column addArrangedSubview:[Ui button:madeChars ? @"8 words instead" : @"20 characters instead" action:^{
+        LockController *s = weak; s->madeChars = !s->madeChars; [s madeFresh];
+    }]];
+    if (!made.length) return;
+    UILabel *shown = [Ui label:made font:[UIFont monospacedSystemFontOfSize:24 weight:UIFontWeightRegular] color:[Ui text]];
+    shown.userInteractionEnabled = NO;   // nothing to select or copy
+    [column addArrangedSubview:shown];
+    [column addArrangedSubview:[Ui label:madeSaid font:[Ui small] color:[Ui secondary]]];
+    [column addArrangedSubview:[Ui label:@"Write it down or keep it in another password manager now: it is the only way in besides the recovery code."
+                                    font:[Ui body] color:[Ui warning]]];
+    [column addArrangedSubview:[Ui button:@"Use this password" action:^{   // the two fields only: Make makes the vault
+        LockController *s = weak; s->madeA.text = s->made; s->madeB.text = s->made;
+    }]];
+}
+
+- (void)madeFresh
+{
+    [self madeForget:NO];
+    [Core call:@"suggest" args:@{@"characters": @(madeChars)} then:^(NSDictionary *r) {
+        if (![Core ok:r]) { [self say:@"No password could be made: type one of your own." color:[Ui error]]; return; }
+        self->made = [Core string:r[@"password"]];
+        self->madeSaid = [Core string:r[@"said"]];
+        self->madeAt = nowSeconds();
+        NSString *keepA = self->madeA.text, *keepB = self->madeB.text;
+        [self build];   // the rows again, the typed fields kept
+        self->madeA.text = keepA;
+        self->madeB.text = keepB;
+        __weak LockController *weak = self;
+        self->madeTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) { [weak madeTick]; }];
+    }];
+}
+
+- (void)madeTick
+{
+    if (!made.length || nowSeconds() - madeAt < MADE_SECONDS) return;
+    [self madeForget:YES];
+    mode = @"resume";
+    [self build];
+}
+
+/** Wiped, with the fields that hold it (NSString cannot be overwritten: dropped, as the master password is). */
+- (void)madeForget:(BOOL)gone
+{
+    [madeTimer invalidate];
+    madeTimer = nil;
+    if (made.length) {
+        if ([madeA.text containsString:made]) madeA.text = @"";
+        if ([madeB.text containsString:made]) madeB.text = @"";
+    }
+    made = nil;
+    madeSaid = nil;
+    (void)gone;
+}
+
+- (void)viewWillDisappear:(BOOL)animated
+{
+    [super viewWillDisappear:animated];
+    [self madeForget:NO];   // a made password goes with its screen
 }
 
 - (void)unlockFrom:(UITextField *)pw

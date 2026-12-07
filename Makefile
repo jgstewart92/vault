@@ -9,19 +9,19 @@ PALETTE_JSON ?= peers/palette.json
 $(if $(wildcard $(C23_MK)),,$(error no $(C23_MK): set C23_MK to the C flags file, and CTG, UI and PALETTE_JSON (local.mk can hold them)))
 include $(C23_MK)
 export C23_MK CTG UI PALETTE_JSON ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME JAVA_HOME
-VERSION := 0.6.2
+VERSION := 0.8.1
 # The Firefox extension as Mozilla signed it, for its version in manifest.json (test/signed.sh: the same code)
 EXT_VERSION := $(shell jq -r .version firefox/manifest.json)
 SIGNED := firefox/signed/vault-$(EXT_VERSION).xpi
-CORE := vault.c json.c tools.c crypto.c session.c nfc.c selftest.c
+CORE := vault.c json.c tools.c crypto.c crypto_pq.c session.c nfc.c selftest.c
 # selftest.c carries the sample vaults and the address table inside it (#embed)
 EMBEDDED := test/match_cases.tsv $(wildcard test/golden/*.vault)
-HEADERS := vault.h json.h tools.h crypto.h session.h nfc.h nfc_tables.h selftest.h $(EMBEDDED)
+HEADERS := vault.h json.h tools.h crypto.h crypto_pq.h wordlist_eff.h common_passwords.h session.h nfc.h nfc_tables.h selftest.h $(EMBEDDED)
 # Portable: no -march (any x86-64 runs it), hardened, and `vault` fully static so it needs nothing on the computer.
 CFLAGS += $(C23_REF) $(C23_FEATURES) -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3 -I.
 CFLAGS += -ffile-prefix-map=$(CURDIR)=.   # the same bytes from any folder (debug info names files from here, not by full path)
 GUI_PKGS := sdl3 freetype2 fontconfig
-TESTFLAGS := $(C23_STD) $(C23_FEATURES) $(C23_FP) -O1 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-sanitize-recover=all
+TESTFLAGS := $(C23_STD) $(C23_FEATURES) $(C23_FP) -O1 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-sanitize-recover=all -ftrivial-auto-var-init=pattern
 
 .PHONY: all check install bundle clean android android-emulator upload take-signed sign-test sign pq-key env
 all: build/vault build/vault-gui
@@ -30,52 +30,58 @@ build:
 	mkdir -p build
 
 build/vault: cli.c $(CORE) $(HEADERS) | build
-	$(CC) $(CFLAGS) cli.c $(CORE) -lm -static-pie -Wl,-z,now -Wl,-z,relro -o $@.new   # all of the GOT read-only after start
+	$(CC) $(CFLAGS) -pthread cli.c $(CORE) -lm -static-pie -Wl,-z,now -Wl,-z,relro -o $@.new   # all of the GOT read-only after start
 	mv -f $@.new $@
 
 build/vault-gui: gui.c $(CORE) $(HEADERS) $(CTG)/view.c $(CTG)/view.h $(UI)/esc2.h | build
-	$(CC) $(CFLAGS) -I$(CTG) -I$(UI) $(shell pkg-config --cflags $(GUI_PKGS)) gui.c $(CORE) $(CTG)/view.c \
+	$(CC) $(CFLAGS) -pthread -I$(CTG) -I$(UI) $(shell pkg-config --cflags $(GUI_PKGS)) gui.c $(CORE) $(CTG)/view.c \
 	    $(shell pkg-config --libs $(GUI_PKGS)) -lm -Wl,-z,now -Wl,-z,relro -o $@.new   # bound at start: no lazy binding spills a secret
 	mv -f $@.new $@
 
-build/crypto_test: test/crypto_test.c crypto.c crypto.h | build
-	$(CC) $(TESTFLAGS) test/crypto_test.c crypto.c -o $@
-build/oracle: test/oracle.c crypto.c crypto.h | build
-	$(CC) $(C23_STD) $(C23_FEATURES) -O2 -Wall -Wextra -I. test/oracle.c crypto.c -lcrypto -o $@
+build/crypto_test: test/crypto_test.c crypto.c crypto_pq.c crypto.h crypto_pq.h | build
+	$(CC) $(TESTFLAGS) -pthread test/crypto_test.c crypto.c crypto_pq.c -o $@
+build/oracle: test/oracle.c crypto.c crypto_pq.c crypto.h crypto_pq.h | build
+	$(CC) $(C23_STD) $(C23_FEATURES) -O2 -pthread -Wall -Wextra -I. test/oracle.c crypto.c crypto_pq.c -lcrypto -o $@
 build/poly_edge: test/poly_edge.c crypto.c crypto.h | build
-	$(CC) $(C23_STD) $(C23_FEATURES) -O2 -Wall -Wextra -I. test/poly_edge.c crypto.c -lcrypto -o $@
+	$(CC) $(C23_STD) $(C23_FEATURES) -O2 -pthread -Wall -Wextra -I. test/poly_edge.c crypto.c -lcrypto -o $@
 build/argon_print: test/argon_print.c crypto.c crypto.h | build
-	$(CC) $(C23_STD) $(C23_FEATURES) -O2 -Wall -Wextra -I. test/argon_print.c crypto.c -o $@
-build/vault_test: test/vault_test.c $(CORE) $(HEADERS) $(wildcard test/bitwarden/*.json) | build
-	$(CC) $(TESTFLAGS) test/vault_test.c $(CORE) -lm -o $@
+	$(CC) $(C23_STD) $(C23_FEATURES) -O2 -pthread -Wall -Wextra -I. test/argon_print.c crypto.c -o $@
+build/vault_test: test/vault_test.c $(CORE) $(HEADERS) $(wildcard test/bitwarden/*.json) test/old/short8.h | build
+	$(CC) $(TESTFLAGS) -pthread test/vault_test.c $(CORE) -lm -o $@
 build/nfc_test: test/nfc_test.c nfc.c nfc.h nfc_tables.h crypto.c crypto.h | build
-	$(CC) $(TESTFLAGS) test/nfc_test.c nfc.c crypto.c -o $@
+	$(CC) $(TESTFLAGS) -pthread test/nfc_test.c nfc.c crypto.c -o $@
 # The sample vaults of test/golden/, made once and kept: build/golden DIR now|typed (tools/golden.c says how each was made)
 build/golden: tools/golden.c $(CORE) $(HEADERS) | build
-	$(CC) $(TESTFLAGS) tools/golden.c $(CORE) -lm -o $@
+	$(CC) $(TESTFLAGS) -pthread tools/golden.c $(CORE) -lm -o $@
 # Extra cases kept in test/qc, built as the programs are: some bound a time
 build/qc_cases: test/qc_cases.c $(CORE) $(HEADERS) | build
-	$(CC) $(CFLAGS) test/qc_cases.c $(CORE) -lm -o $@
+	$(CC) $(CFLAGS) -pthread test/qc_cases.c $(CORE) -lm -o $@
 # the terminal program with ASan and UBSan, for cli.sh's prompt rows (a read or write past what was typed shows)
 build/vault-asan: cli.c $(CORE) $(HEADERS) | build
-	$(CC) $(filter-out -D_FORTIFY_SOURCE=3,$(CFLAGS)) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all cli.c $(CORE) -lm -o $@
+	$(CC) $(filter-out -D_FORTIFY_SOURCE=3,$(CFLAGS)) -pthread -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all cli.c $(CORE) -lm -o $@
 
-# Colors only from one palette on every platform. tools/palette.py makes Android's, the iPhone's and the extension's
-# palette files from PALETTE_JSON (the window takes palette.h from UI through ctg's view.h); ctg's palette_check finds a
-# color written anywhere else (marked exceptions only where a color is a picture or paper).
+# Colors only from one palette on every platform. tools/palette.c (build/palette) makes Android's, the iPhone's and
+# the extension's palette files from PALETTE_JSON (the window takes palette.h from UI through ctg's view.h); ctg's
+# palette_check finds a color written anywhere else (marked exceptions only where a color is a picture or paper).
 PALETTE_MADE := android/src/org/jste/vault/Palette.java android/res/values/palette.xml ios/Shared/Palette.h firefox/palette.css
 PALETTE_SRC := $(filter-out $(PALETTE_MADE),gui.c $(wildcard android/src/org/jste/vault/*.java android/res/*/*.xml ios/App/*.m \
     ios/Shared/*.[mh] ios/AutoFill/*.m firefox/*.css firefox/*.html firefox/popup.js firefox/background.js firefox/watch.js))
+build/palette: tools/palette.c json.c json.h crypto.c crypto.h | build
+	$(CC) $(C23_STD) $(C23_FEATURES) -O2 -pthread -Wall -Wextra -Werror -I. tools/palette.c json.c crypto.c -o $@
+build/apkcmp: tools/apkcmp.c | build
+	$(CC) $(C23_STD) $(C23_FEATURES) -O2 -Wall -Wextra -Werror tools/apkcmp.c -o $@
+build/gen_wordlists: tools/gen_wordlists.c | build
+	$(CC) $(C23_STD) $(C23_FEATURES) -O2 -Wall -Wextra -Werror tools/gen_wordlists.c -o $@
 build/palette_check: $(CTG)/test/palette_check.c | build
 	$(CC) $(C23_STD) -O2 -Wall -Wextra -Werror $< -o $@
 
 build/ptyrun: test/ptyrun.c | build
 	$(CC) $(C23_STD) $(C23_FEATURES) -O2 -Wall -Wextra -Werror test/ptyrun.c -o $@
 build/gui_test: test/gui_test.c gui.c $(CORE) $(HEADERS) $(CTG)/view.c | build
-	$(CC) $(C23_STD) $(C23_FEATURES) $(C23_FP) -O1 -g -Wall -Wextra -I. -I$(CTG) -I$(UI) $(shell pkg-config --cflags $(GUI_PKGS)) \
+	$(CC) $(C23_STD) $(C23_FEATURES) $(C23_FP) -O1 -g -pthread -Wall -Wextra -Werror -I. -I$(CTG) -I$(UI) $(shell pkg-config --cflags $(GUI_PKGS)) \
 	    test/gui_test.c $(CORE) $(CTG)/view.c $(shell pkg-config --libs $(GUI_PKGS)) -lm -o $@
 build/foxtest: test/foxtest.c $(CORE) $(HEADERS) $(wildcard test/bitwarden/*.json) | build
-	$(CC) $(C23_STD) $(C23_FEATURES) -O1 -g -Wall -Wextra -I. test/foxtest.c $(CORE) -lm -lpthread -o $@
+	$(CC) $(C23_STD) $(C23_FEATURES) -O1 -g -Wall -Wextra -Werror -I. test/foxtest.c $(CORE) -lm -lpthread -o $@
 
 # WebAssembly (WASI), with the Android NDK's clang and Arch's wasi-libc and wasi-compiler-rt: the core for Firefox where
 # no vault program can run (Firefox for Android), loaded by firefox/wasi.js, and its tests, run inside Firefox by foxtest.
@@ -88,20 +94,20 @@ firefox/core.wasm: wasm.c $(CORE) $(HEADERS) | build
 	@test -x $(NDK_BIN)/clang || { echo "no $(NDK_BIN)/clang: set ANDROID_NDK_HOME to the Android NDK (or ANDROID_HOME to an SDK with ndk/30.0.16248370)" >&2; exit 1; }
 	$(WASM_CC) -mexec-model=reactor $(WASI_ROOT)/lib/wasm32-wasip1/crt1-reactor.o wasm.c $(CORE) -lc $(WASI_RT) -o build/core.wasm
 	cp build/core.wasm $@.new && mv $@.new $@   # built under its own name: the module's name section holds it
-build/crypto_test.wasm: test/crypto_test.c crypto.c crypto.h | build
-	$(WASM_CC) $(WASI_ROOT)/lib/wasm32-wasip1/crt1-command.o test/crypto_test.c crypto.c -lc $(WASI_RT) -o $@
-build/vault_test.wasm: test/vault_test.c $(CORE) $(HEADERS) $(wildcard test/bitwarden/*.json) | build
+build/crypto_test.wasm: test/crypto_test.c crypto.c crypto_pq.c crypto.h crypto_pq.h | build
+	$(WASM_CC) $(WASI_ROOT)/lib/wasm32-wasip1/crt1-command.o test/crypto_test.c crypto.c crypto_pq.c -lc $(WASI_RT) -o $@
+build/vault_test.wasm: test/vault_test.c $(CORE) $(HEADERS) $(wildcard test/bitwarden/*.json) test/old/short8.h | build
 	$(WASM_CC) -D_WASI_EMULATED_PROCESS_CLOCKS $(WASI_ROOT)/lib/wasm32-wasip1/crt1-command.o test/vault_test.c $(CORE) \
 	    -lwasi-emulated-process-clocks -lc $(WASI_RT) -o $@
 
 # Every promise tried: vectors, OpenSSL and the argon2 tool as oracles, the vault's reliability under damage, kills and
 # races, the command on a terminal, the window headless, the extension in a real (headless, offline) Firefox, mutants.
-check: build/palette_check build/vault build/vault-asan build/vault-gui build/crypto_test build/oracle build/poly_edge build/argon_print build/vault_test build/ptyrun build/gui_test build/foxtest \
+check: build/palette build/palette_check build/apkcmp build/vault build/vault-asan build/vault-gui build/crypto_test build/oracle build/poly_edge build/argon_print build/vault_test build/ptyrun build/gui_test build/foxtest \
     build/nfc_test build/qc_cases firefox/core.wasm build/vault_test.wasm build/crypto_test.wasm
 	rm -f build/check-passed
-	python3 -I tools/palette.py --check $(PALETTE_JSON)
+	./build/palette --check $(PALETTE_JSON)
 	./build/palette_check $(PALETTE_SRC)
-	./build/crypto_test
+	cd build && VAULT_TEST_ROOT=$(CURDIR) ./crypto_test   # from elsewhere, as the iOS Simulator starts it
 	./build/nfc_test test/unicode/NormalizationTest.txt
 	./build/oracle
 	./build/poly_edge
@@ -112,7 +118,9 @@ check: build/palette_check build/vault build/vault-asan build/vault-gui build/cr
 	sh android/test/form_check.sh
 	sh android/test/window_check.sh
 	sh android/test/keyboard_check.sh
+	sh android/test/setup_check.sh
 	sh test/offline_rules.sh $(CURDIR) "-I$(CTG) -I$(UI) $(shell pkg-config --cflags $(GUI_PKGS))"
+	sh test/docs_check.sh $(CURDIR)
 	sh test/repro.sh
 	sh test/cli.sh
 	./build/gui_test
@@ -146,7 +154,7 @@ bundle: build/vault build/vault-gui
 upload: firefox/core.wasm
 	rm -rf build/upload && mkdir -p build/upload/xpi build/upload/source/test/golden
 	cd firefox && cp manifest.json *.js *.html *.css *.svg *.wasm ../build/upload/xpi/
-	cp wasm.c $(CORE) $(filter-out $(EMBEDDED),$(HEADERS)) firefox/BUILD-WASM.txt build/upload/source/
+	cp wasm.c $(CORE) $(filter-out $(EMBEDDED),$(HEADERS)) LICENSE-WORDLISTS firefox/BUILD-WASM.txt build/upload/source/
 	cp test/match_cases.tsv build/upload/source/test/ && cp test/golden/*.vault build/upload/source/test/golden/
 	sha256sum firefox/core.wasm | sed 's| .*|  core.wasm|' > build/upload/source/core.wasm.sha256
 	chmod 644 $$(/usr/bin/find build/upload/xpi build/upload/source -type f) && \

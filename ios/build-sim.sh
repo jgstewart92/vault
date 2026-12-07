@@ -20,12 +20,12 @@ out=$(cd "$out" && pwd)
 bad=
 
 echo "== the C core"
-for f in vault json tools crypto session nfc selftest; do
+for f in vault json tools crypto crypto_pq session nfc selftest; do
     $cc $core -c "$root/$f.c" -o "$out/core/$f.o" || bad="$bad $f.c"
 done
 echo "== the core's tests, built for the simulator"
-$cc $core "$root/test/crypto_test.c" "$root/crypto.c" -o "$out/crypto_test" || bad="$bad test/crypto_test.c"
-$cc $core "$root/test/vault_test.c" "$root/vault.c" "$root/json.c" "$root/tools.c" "$root/crypto.c" "$root/session.c" \
+$cc $core "$root/test/crypto_test.c" "$root/crypto.c" "$root/crypto_pq.c" -o "$out/crypto_test" || bad="$bad test/crypto_test.c"
+$cc $core "$root/test/vault_test.c" "$root/vault.c" "$root/json.c" "$root/tools.c" "$root/crypto.c" "$root/crypto_pq.c" "$root/session.c" \
     "$root/nfc.c" "$root/selftest.c" -lm \
     -o "$out/vault_test" || bad="$bad test/vault_test.c"
 echo "== the app's Objective-C"

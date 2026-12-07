@@ -32,10 +32,10 @@ jobs:
         shell: bash
         continue-on-error: true
         run: |
-          flags="-std=c2x -D_DARWIN_C_SOURCE -O1 -g -ffp-contract=off -Wall -Wextra -Werror -fsanitize=address,undefined -I."
-          cc $flags test/crypto_test.c crypto.c -o build/crypto_test 2>&1 | tee results/core.log
+          flags="-std=c2x -D_DARWIN_C_SOURCE -O1 -g -ffp-contract=off -Wall -Wextra -Werror -fsanitize=address,undefined -ftrivial-auto-var-init=pattern -I."
+          cc $flags test/crypto_test.c crypto.c crypto_pq.c -o build/crypto_test 2>&1 | tee results/core.log
           ./build/crypto_test 2>&1 | tee -a results/core.log
-          cc $flags test/vault_test.c vault.c json.c tools.c crypto.c session.c nfc.c selftest.c -lm -o build/vault_test 2>&1 | tee -a results/core.log
+          cc $flags test/vault_test.c vault.c json.c tools.c crypto.c crypto_pq.c session.c nfc.c selftest.c -lm -o build/vault_test 2>&1 | tee -a results/core.log
           ./build/vault_test 2>&1 | tee -a results/core.log
       - name: The app on the simulator
         id: sim

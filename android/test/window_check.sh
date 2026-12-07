@@ -20,21 +20,21 @@ printf '%s\n' "$s" | awk '/^ *if \(Build\.VERSION\.SDK_INT >= 26\)/ { guard = NR
     /^ *w\.getDecorView\(\)\.setImportantForAutofill\(View\.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS\);/ && guard == NR - 1 { found = 1 }
     END { exit !found }' ||
     fail "vault's windows are open to other autofill services: Native.secure does not mark the window IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS (Android 8 and up)"
-# Screenshots and overlays (SPEC row 11 tried both on the emulator): every window FLAG_SECURE unless the person allowed
+# Screenshots and overlays: every window FLAG_SECURE unless the person allowed
 # screenshots, and no tap taken through another app's window drawn over it (tapjacking)
 printf '%s\n' "$s" | grep -q '^ *else w\.addFlags(WindowManager\.LayoutParams\.FLAG_SECURE);' ||
     fail "vault's windows can be captured: Native.secure does not add FLAG_SECURE (screenshots, recordings, the recent-apps picture)"
 printf '%s\n' "$s" | grep -q '^ *w\.getDecorView()\.setFilterTouchesWhenObscured(true);' ||
     fail "taps go through another app's window drawn over vault's (tapjacking): Native.secure does not setFilterTouchesWhenObscured(true)"
 # The search for a login (an autofill entry): says who asks, and a login not saved for that app or site fills only
-# after the person says so (SPEC row 11: a look-alike app was filled from the search with no word of who asked)
+# after the person says so (a look-alike app must not be filled from the search without naming who asked)
 p=$(body "$src/FillActivity.java" 'private void pick()')
 printf '%s\n' "$p" | grep -q '^ *page\.addView(Ui\.text(this, "Asked by " + asker' ||
     fail "FillActivity.pick does not say who asks (Asked by ...)"
 printf '%s\n' "$p" | grep -q '^ *ui\.post(() -> { if (saved) take(chosen); else notSavedFor(chosen, asker, () -> take(chosen)); });' ||
     fail "FillActivity.pick fills a login not saved for the app or site that asks without asking first (notSavedFor)"
 printf '%s\n' "$p" | grep -q 'Fill\.dataset' && fail "FillActivity.pick fills straight from the list, past savedFor and notSavedFor"
-# After a lock the Java strings the open vault left are collected at once (SPEC row 11: a scan of the app's memory after
+# After a lock the Java strings the open vault left are collected at once (a scan of the app's memory after
 # a lock found the master password and a shown password; after a collection, none)
 body "$src/VaultActivity.java" 'private void showLocked(String note)' | grep -q '^ *c\.post(() -> Runtime\.getRuntime()\.gc());' ||
     fail "VaultActivity.showLocked does not collect the open vault's strings after a lock (Runtime.getRuntime().gc())"

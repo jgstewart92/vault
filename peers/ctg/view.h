@@ -29,6 +29,7 @@ enum { G_SELECT = G_MIX(GUI_FOCUS, GUI_BACKGROUND, 60u) };
 
 int view_init(const char *title, const char *app_id, const char *version);
 int view_init_surface(SDL_Window *w, SDL_Surface *s, const char *title);   /* drawn into s by a software renderer; the host shows it */
+void view_quit(void);
 int view_set_font(void);
 float view_density(void);
 void fill(Uint32 rgb, float x, float y, float w, float h);
