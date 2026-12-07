@@ -631,7 +631,7 @@ static void enroll_face(BOOL on)
     [self tap:@"Forgot it? Open with the recovery code"];
     XCUIElement *ask = app.alerts[@"Open with the recovery code"];
     XCTAssertTrue([ask waitForExistenceWithTimeout:10], @"no recovery code field");
-    XCUIElement *field = ask.textFields.firstMatch;
+    XCUIElement *field = ask.secureTextFields.firstMatch.exists ? ask.secureTextFields.firstMatch : ask.textFields.firstMatch;
     [field tap];
     [field typeText:[code stringByReplacingOccurrencesOfString:@"-" withString:@" "]];   // spaces, as copied off paper
     [self shot:@"the code typed"];

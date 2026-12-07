@@ -29,7 +29,7 @@ jobs:
         shell: bash
         # zip: make upload and android/build.sh; unzip: test/repro.sh and test/package_check.sh
         run: |
-          pacman -Syu --noconfirm --needed base-devel git sdl3 freetype2 fontconfig openssl argon2 jq firefox \
+          pacman -Syu --noconfirm --needed base-devel git sdl3 freetype2 fontconfig openssl openssh argon2 jq firefox \
               clang lld wasi-libc wasi-compiler-rt jdk17-openjdk libarchive zip unzip > /tmp/pacman.log 2>&1 || { tail -n 50 /tmp/pacman.log; exit 1; }
           useradd -m build
       - name: The source
