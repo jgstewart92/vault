@@ -70,6 +70,19 @@
   to wait, so changing it can lengthen the wait or end it, never open the vault. The wait counts on two clocks, the
   date and one counting from the device's start: setting the date forward does not end it until the device is
   restarted (a restarted phone asks its own PIN first).
+- Keyboard snooping on phones and optional click-only entry on desktop: Android and iPhone/iPad include Vault's own
+  in-app secure keyboard for secret fields (master password, setup, recovery code, password changes, ask-again prompts,
+  and secret entry fields), enabled by default with a 1-tap switch to the device's system default keyboard (and a
+  persistent Menu toggle). On Android, `setShowSoftInputOnFocus(false)` keeps third-party keyboard apps (Gboard,
+  Samsung Keyboard, SwiftKey, etc.) completely detached from secret fields while keeping hardware USB keyboards working;
+  every key filters obscured touches (anti-tapjacking), disables key-magnifier popups, haptics, and key sounds, and
+  never emits IME IPC. On iOS/iPadOS, `UITextField.inputView` replaces system and third-party keyboards and clears the
+  QuickType shortcut bar. Both phones and Linux `vault-gui` (where the system keyboard stays default and `Ctrl+B` or
+  clicking `Vault keyboard` opens the in-window keyboard) provide a full 95-character printable ASCII layout (QWERTY +
+  number row + Symbols), a dedicated Crockford Base32 layout for 56-character recovery codes, and optional cryptographic
+  key shuffling (`SecureRandom` / `SecRandomCopyBytes` / `random_bytes`) to resist smudge analysis and shoulder-surfing.
+  In `vault-gui`, mouse clicks insert directly into the active field with zero OS keystroke events, defeating pure
+  keystroke-hook loggers.
 - The Android app's files leaving the phone by the system: no cloud backup and no device-to-device transfer of them
   (allowBackup="false", and data extraction rules for Android 12 and up, where some makers' transfers ignore
   allowBackup); the vault moves only as a copy the person saves. Another app's screen put in vault's task (StrandHogg 1):
@@ -101,8 +114,10 @@
   a long wait on a small device. vault never writes beside such a file while reading it.
 - Two programs saving at once on a file system without locks (some network and FUSE mounts): each writes its own
   temporary file and merges what it finds, but a save landing between another's read and write can be lost there.
-- Malicious software on the device while the vault is open: whatever runs with your rights (a keylogger, a hostile
-  browser extension, a compromised system) sees what you see and type.
+- Malicious software on the device while the vault is open: whatever runs with your rights (a root/kernel keylogger,
+  privileged touch/accessibility spyware, a hostile browser extension, a compromised system) sees what you see and type.
+  Vault's built-in secure keyboard eliminates third-party soft-keyboard (IME) threats and pure OS keystroke hooks (when
+  clicked with a mouse in `vault-gui`), but cannot defeat a compromised OS or privileged screen/touch capture.
 - A weak or reused master password: the file can be attacked offline. Argon2id slows guessing; it cannot stop it. The
   minimum above blocks short passwords, straight runs, and the top 10,000 leaked passwords (plus simple digit/symbol
   suffix variants), but a longer phrase from a book or a password reused from another site can still pass it. Use the

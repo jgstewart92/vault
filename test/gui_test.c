@@ -355,12 +355,18 @@ int main(void)
     press(SDLK_RETURN, 0);
     CHECK(!ck_shown && strstr(notice, "Merged: 0 new"), "copies: Enter merges the copy, and an item deleted here for good stays gone: %s", notice);
 
-    /* F1, then I: an export from the open dialog. A Bitwarden export protected by a file password (one a Bitwarden client
-       made: test/bitwarden/SOURCE.txt) asks for it in the asking box, again after a wrong one; Esc gives up; the right one
-       imports and saves, and the result is shown whole */
-    const char *bw_file[] = {"test/bitwarden/bitwarden-password-protected.json", NULL};
+    /* F1, then I: an export from the open dialog. A Bitwarden export protected by a file password (the client fixture
+       when present locally, else our included protected-pbkdf2.json fixture in the public tree) asks for it in the
+       asking box, again after a wrong one; Esc gives up; the right one imports and saves, and the result is shown whole */
+    const bool has_bw_client = !access("test/bitwarden/bitwarden-password-protected.json", R_OK);
+    const char *bw_file[] = {has_bw_client ? "test/bitwarden/bitwarden-password-protected.json" : "test/bitwarden/protected-pbkdf2.json", NULL};
+    const char *bw_pass = has_bw_client ? "pass" : "correct horse battery";
+    const char *bw_expect_item = has_bw_client ? "second cipher" : "Made-up Visa";
+    const size_t bw_expect_new = has_bw_client ? 2 : 6;
     if (!access(bw_file[0], R_OK)) {
         const size_t before_import = json_count(vault_items(&v));
+        char orig_id[128] = "";
+        if (vault_items(&v)->child) snprintf(orig_id, sizeof orig_id, "%s", json_string(vault_items(&v)->child, "id") ? json_string(vault_items(&v)->child, "id") : "");
         picked_file((void *)(intptr_t)PICK_IMPORT, bw_file, 0);
         tick();
         CHECK(asking && pending_action == ASK_FILE && strstr(ask_why, "File password of this Bitwarden export"), "import: the file password is asked: %s", ask_why);
@@ -373,20 +379,26 @@ int main(void)
         CHECK(!asking && strstr(notice, "Nothing was imported"), "import: Esc gives up: %s", notice);
         picked_file((void *)(intptr_t)PICK_IMPORT, bw_file, 0);
         tick();
-        type("pass"); press(SDLK_RETURN, 0);
-        CHECK(!asking && im_shown && im_ok && strstr(im_text, "Imported 2 new") && strstr(im_text, "behind its file password alone") && !notice[0] &&
-              json_count(vault_items(&v)) == before_import + 2, "import: the right file password imports it, the result shown whole: %s", im_text);
+        type(bw_pass); press(SDLK_RETURN, 0);
+        CHECK(!asking && im_shown && im_ok && strstr(im_text, "Imported ") && strstr(im_text, "behind its file password alone") && !notice[0] &&
+              json_count(vault_items(&v)) == before_import + bw_expect_new, "import: the right file password imports it, the result shown whole: %s", im_text);
         render();
         shot("11b-imported");
         press(SDLK_ESCAPE, 0); escape_key = (esc2){0};
         Vault reread;
-        CHECK(!im_shown && vault_open(&reread, vault_path, "pass one made up", 16, error, sizeof error) && find_item(&reread, "second cipher", NULL),
+        CHECK(!im_shown && vault_open(&reread, vault_path, "pass one made up", 16, error, sizeof error) && find_item(&reread, bw_expect_item, NULL),
               "import: Esc closes the result; the import is saved: %s", error);
         vault_close(&reread);
-        Json *imported[] = {find_item(&v, "Item name", NULL), find_item(&v, "second cipher", NULL)};
-        for (int i = 0; i < 2; i++) if (imported[i]) vault_purge(&v, imported[i]);
-        CHECK(save() && json_count(vault_items(&v)) == before_import, "import: the two deleted again, for the checks after");
-    } else printf("SKIP import: a protected Bitwarden export: test/bitwarden/bitwarden-password-protected.json is not here (GPL-3.0 test data: test/bitwarden/SOURCE.txt)\n");
+        /* purge every item added by the protected import while keeping our original Example Bank */
+        Json *to_drop[16];
+        size_t ndrop = 0;
+        for (Json *cur = vault_items(&v)->child; cur && ndrop < 16; cur = cur->next) {
+            const char *cid = json_string(cur, "id");
+            if (!cid || strcmp(cid, orig_id)) to_drop[ndrop++] = cur;
+        }
+        for (size_t i = 0; i < ndrop; i++) vault_purge(&v, to_drop[i]);
+        CHECK(save() && json_count(vault_items(&v)) == before_import, "import: the imported items deleted again, for the checks after");
+    } else printf("SKIP import: no protected Bitwarden export fixture found\n");
     refresh();
     press(SDLK_F1, 0);
     render();
@@ -546,6 +558,63 @@ int main(void)
     text = SDL_GetClipboardText();
     CHECK(!clip_owned && (!text || !*text) && !sec->clip[0], "lock-clip: lock clears clipboard and wipes sec->clip");
     SDL_free(text);
+
+    /* In-window Vault Secure Keyboard: OFF by default on desktop; Ctrl+B toggles; Shift/Symbols/Shuffle/Crockford/Del/Clear work;
+       clicks unlock the vault with zero OS keyboard text events; also works inside the reprompt (asking) modal. */
+    CHECK(!vkb_on, "vkb: off by default on desktop (system keyboard default)");
+    press(SDLK_L, SDL_KMOD_CTRL);
+    CHECK(screen == LOCKED && !unlocked, "vkb: locked before testing virtual keyboard");
+    press(SDLK_B, SDL_KMOD_CTRL);
+    CHECK(vkb_on && vkb_mode == VKB_QWERTY, "vkb: Ctrl+B opens Vault Secure Keyboard in QWERTY mode");
+    render();
+    shot("18-vault-keyboard");
+    click_on(H_VKB_SHIFT, 0);
+    CHECK(vkb_shift == VKB_SHIFT_ONCE, "vkb: Shift once enabled");
+    click_on(H_VKB_CHAR, 'A');
+    CHECK(!strcmp(sec->password.text, "A") && vkb_shift == VKB_SHIFT_OFF, "vkb: Shift click inserts uppercase and auto-releases");
+    click_on(H_VKB_MODE, VKB_SYMBOLS);
+    CHECK(vkb_mode == VKB_SYMBOLS, "vkb: Symbols page opens");
+    click_on(H_VKB_CHAR, '!');
+    CHECK(!strcmp(sec->password.text, "A!"), "vkb: Symbols key inserts punctuation");
+    click_on(H_VKB_DEL, 0);
+    CHECK(!strcmp(sec->password.text, "A"), "vkb: Del deletes one character");
+    click_on(H_VKB_CLEAR, 0);
+    CHECK(sec->password.len == 0, "vkb: Clear empties field");
+    click_on(H_VKB_MODE, VKB_QWERTY);
+    char pre_letters[27];
+    memcpy(pre_letters, vkb_letters, 26); pre_letters[26] = 0;
+    click_on(H_VKB_SHUFFLE, 0);
+    CHECK(vkb_shuffled && memcmp(pre_letters, vkb_letters, 26) != 0, "vkb: Shuffle permutes key positions");
+    render();
+    shot("19-vault-keyboard-shuffled");
+    click_on(H_VKB_SHUFFLE, 0);
+    CHECK(!vkb_shuffled && memcmp(pre_letters, vkb_letters, 26) == 0, "vkb: disabling Shuffle restores standard QWERTY");
+    /* Ctrl+R recovery mode switches virtual keyboard to Crockford Base32 (no I/L/O/U) and back */
+    press(SDLK_R, SDL_KMOD_CTRL);
+    CHECK(recovering && vkb_mode == VKB_CROCKFORD, "vkb: recovery mode selects Crockford Base32 layout");
+    render();
+    bool has_ambig = false;
+    for (int i = 0; i < hit_count; i++)
+        if (hits[i].action == H_VKB_CHAR && (hits[i].arg == 'I' || hits[i].arg == 'L' || hits[i].arg == 'O' || hits[i].arg == 'U')) has_ambig = true;
+    CHECK(!has_ambig, "vkb: Crockford Base32 exposes no I/L/O/U keys");
+    press(SDLK_R, SDL_KMOD_CTRL);
+    CHECK(!recovering && vkb_mode == VKB_QWERTY, "vkb: leaving recovery mode restores QWERTY");
+    /* Unlock strictly via mouse clicks on Vault Secure Keyboard (zero OS text events) */
+    const char *vkb_pw = "pass two made up";
+    for (const char *p = vkb_pw; *p; p++) click_on(H_VKB_CHAR, (unsigned char)*p);
+    CHECK(!strcmp(sec->password.text, vkb_pw), "vkb: clicked password matches verbatim");
+    click_on(H_VKB_DONE, 0);
+    CHECK(unlocked && screen == MAIN, "vkb: mouse-only Vault Secure Keyboard unlocks the vault");
+    /* Also works inside the ask-again modal while blocking background click-through */
+    for (size_t i = 0; i < shown_count; i++) if (!strcmp(json_string(shown[i], "name"), "Example Bank")) { sel = i; break; }
+    press(SDLK_RETURN, 0);
+    CHECK(asking && vkb_on, "vkb: asking modal inherits Vault Secure Keyboard");
+    for (const char *p = vkb_pw; *p; p++) click_on(H_VKB_CHAR, (unsigned char)*p);
+    click_on(H_VKB_DONE, 0);
+    CHECK(!asking && clip_owned, "vkb: clicking keys in asking modal verifies master password and copies secret");
+    press(SDLK_L, SDL_KMOD_CTRL);
+    click_on(H_VKB_TOGGLE, 0);
+    CHECK(!vkb_on, "vkb: System toggle hides Vault Secure Keyboard and returns to system default");
 
     /* lock-screen keyfile UX: generate new keyfile (PICK_NEW_KEYFILE), create & unlock a keyfile-bound vault, Ctrl+X clears */
     snprintf(vault_path, sizeof vault_path, "build/gui-test/kf.vault");

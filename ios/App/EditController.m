@@ -1,4 +1,5 @@
 #import "EditController.h"
+#import "SecureKeyboard.h"
 #import "Ui.h"
 #import "Core.h"
 
@@ -119,7 +120,8 @@ static id orNull(NSString *s) { return s.length ? s : [NSNull null]; }
             }];
         }]];
         [column addArrangedSubview:tools];
-        [self input:@"totp" label:@"Authenticator key (base32 or otpauth://)" value:[Core string:login[@"totp"]] secret:NO lines:NO];
+        UITextField *totp = (UITextField *)[self input:@"totp" label:@"Authenticator key (base32 or otpauth://)" value:[Core string:login[@"totp"]] secret:NO lines:NO];
+        [SecureKeyboard attachTo:totp codeMode:NO doneTitle:@"Done" onDone:nil];
         NSMutableArray *addresses = [NSMutableArray array];
         for (NSDictionary *u in [login[@"uris"] isKindOfClass:[NSArray class]] ? login[@"uris"] : @[]) [addresses addObject:[Core string:u[@"uri"]]];
         UITextView *lines = (UITextView *)[self input:@"uris" label:@"Addresses, one a line" value:[addresses componentsJoinedByString:@"\n"] secret:NO lines:YES];

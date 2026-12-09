@@ -34,7 +34,7 @@ mutant() {   # NAME FILE SED_EXPRESSION TEST WANT
              cp "$work/$file" "$work/docroot/$file"
              printf '#!/bin/sh\nexec sh %s/test/docs_check.sh %s/docroot\n' "$root" "$work" > "$work/t"; chmod +x "$work/t" ;;
         form) printf '#!/bin/sh\nexec sh %s/android/test/form_check.sh %s/%s\n' "$root" "$work" "$file" > "$work/t"; chmod +x "$work/t" ;;   # Form.java on the computer
-        window|keyboard|setup) cp "$work/$file" "$work/planted"   # the phone sources afresh (an earlier mutant may have left its copy), the planted file in them
+        window|keyboard|setup|secure_keyboard) cp "$work/$file" "$work/planted"   # the phone sources afresh (an earlier mutant may have left its copy), the planted file in them
              rm -rf "$work/android" "$work/ios"; mkdir -p "$work/android" "$work/ios"
              cp -r android/src android/AndroidManifest.xml "$work/android/"; cp -r ios/App ios/Shared ios/AutoFill "$work/ios/"; mv "$work/planted" "$work/$file"
              printf '#!/bin/sh\nexec sh %s/android/test/%s_check.sh %s\n' "$root" "$test" "$work" > "$work/t"; chmod +x "$work/t" ;;
@@ -275,4 +275,12 @@ mutant gui-lock-keeps-clip gui.c 's/^    if (clip_owned) {$/    if (false \&\& c
 mutant gui-modal-clickthrough gui.c 's/^        if (modal_open()) break;   \/\* no click-through to background controls while a modal is open \*\/$/        (void)0;/' gui "modal: click blocked before render"
 mutant gui-keyfile-ignored gui.c 's/^    const char \*kf = keyfile_path\[0\] ? keyfile_path : NULL;$/    const char *kf = NULL;/' gui "keyfile-gui: vault created with attached keyfile"
 mutant selftest-audit-skip selftest.c 's/^    password_health_audit(&r);$/    (void)password_health_audit;/' vault "self-test: "
+# Built-in Vault Secure Keyboard: Android, iOS, and Linux GUI protections
+mutant android-vkb-default-off android/src/org/jste/vault/SecureKeyboard.java 's/getBoolean(PREF, true)/getBoolean(PREF, false)/' secure_keyboard "Android SecureKeyboard does not default to ON"
+mutant android-vkb-no-ime-suppress android/src/org/jste/vault/SecureKeyboard.java 's/setShowSoftInputOnFocus(!on)/setShowSoftInputOnFocus(true)/g' secure_keyboard "Android SecureKeyboard does not suppress system soft IME"
+mutant android-vkb-no-tapjack android/src/org/jste/vault/SecureKeyboard.java 's/setFilterTouchesWhenObscured(true)/setFilterTouchesWhenObscured(false)/g' secure_keyboard "Android SecureKeyboard does not filter obscured touches"
+mutant android-vkb-crockford-ambig android/src/org/jste/vault/SecureKeyboardLayout.java 's/"J", "K"/"I", "L"/' secure_keyboard "Crockford excludes ambiguous letter"
+mutant ios-vkb-no-inputview ios/Shared/SecureKeyboard.m 's/field\.inputView = kb;/field.inputView = nil; (void)kb;/' secure_keyboard "iOS SecureKeyboard does not set field.inputView"
+mutant gui-vkb-no-shuffle gui.c 's/^        vkb_shuffle_buf(vkb_letters, sizeof vkb_letters);$/        (void)0;/' gui "vkb: Shuffle permutes key positions"
+mutant gui-vkb-no-insert gui.c 's/^            field_insert(f, ch, ml);$/            (void)ch; (void)ml;/' gui "vkb: Shift click inserts uppercase"
 echo "mutants PASS $n caught"

@@ -203,6 +203,14 @@ public final class VaultActivity extends Activity {
         return s;
     }
 
+    /** A scrollable screen above Vault's built-in secure keyboard docked at the bottom. */
+    private LinearLayout dock(View content, SecureKeyboard kb) {
+        LinearLayout host = Ui.column(this, 0);
+        host.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        host.addView(kb, Ui.wide());
+        return host;
+    }
+
     private TextView statusLine() {
         status = Ui.text(this, "", 14, Ui.SECONDARY);
         status.setPadding(0, dp(10), 0, 0);
@@ -267,7 +275,8 @@ public final class VaultActivity extends Activity {
             .setPositiveButton("Import", (x, y) -> then.with(pw.getText().toString()))
             .setNegativeButton("Cancel", (x, y) -> gaveUp.run()).setOnCancelListener(x -> gaveUp.run()).create();
         Native.quiet(this, d);
-        if (d.getWindow() != null) d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        if (d.getWindow() != null) d.getWindow().setSoftInputMode(SecureKeyboard.enabled(this)
+            ? WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN : WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         d.show();
         pw.requestFocus();
     }
@@ -277,17 +286,22 @@ public final class VaultActivity extends Activity {
         AlertDialog d = new AlertDialog.Builder(this).setTitle(title).setView(fieldBox(pw))
             .setPositiveButton("OK", (x, y) -> then.with(pw.getText().toString())).setNegativeButton("Cancel", null).create();
         Native.quiet(this, d);
-        if (d.getWindow() != null) d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        if (d.getWindow() != null) d.getWindow().setSoftInputMode(SecureKeyboard.enabled(this)
+            ? WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN : WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         d.show();
         pw.requestFocus();
     }
 
-    /** A dialog's one field, under the line said on a device with no keyboard app. */
+    /** A dialog's one field, under the line said on a device with no keyboard app, with Vault's secure keyboard below. */
     private LinearLayout fieldBox(EditText field) {
         LinearLayout box = Ui.column(this, 0);
-        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.setPadding(dp(12), dp(8), dp(12), 0);
         box.addView(Ui.keyboardLine(this));
         box.addView(field);
+        boolean code = (field.getInputType() & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+        SecureKeyboard kb = new SecureKeyboard(this, true);
+        kb.bind(field, code, null, null);
+        box.addView(kb, Ui.gap(this, 8));
         return box;
     }
 
@@ -432,7 +446,10 @@ public final class VaultActivity extends Activity {
         });
         c.addView(go, Ui.gap(this, 12));
         c.addView(statusLine());
-        show("make", scroll(c));
+        SecureKeyboard kb = new SecureKeyboard(this, false);
+        kb.bind(a, false, "Next", b::requestFocus);
+        kb.bind(b, false, "Make", go::performClick);
+        show("make", dock(scroll(c), kb));
         a.requestFocus();
         if (makeOne) fresh.run();
     }
@@ -502,7 +519,9 @@ public final class VaultActivity extends Activity {
         c.addView(Ui.button(this, "Forgot it? Open with the recovery code", v -> recover()), Ui.gap(this, 24));
         c.addView(Ui.button(this, "Self-test (a report to send)", v -> showSelftest()), Ui.gap(this, 8));
         c.addView(Ui.text(this, Native.file(this).getPath(), 12, Ui.SECONDARY), Ui.gap(this, 24));
-        show("locked", scroll(c));
+        SecureKeyboard kb = new SecureKeyboard(this, false);
+        kb.bind(pw, false, "Unlock", unlock);
+        show("locked", dock(scroll(c), kb));
         // What the open vault left in Java strings (the master password typed, a password shown): Java cannot wipe them,
         // so they are collected now, the old screen gone, not when memory runs short.
         c.post(() -> Runtime.getRuntime().gc());
@@ -739,6 +758,13 @@ public final class VaultActivity extends Activity {
             names.add(Bio.on(this) ? "Fingerprint unlock: on (tap to turn off)" : "Fingerprint unlock: off (tap to turn on)");
             actions.add(this::fingerprintSwitch);
         }
+        names.add(SecureKeyboard.enabled(this) ? "Keyboard: Vault secure (tap for system default)" : "Keyboard: System default (tap for Vault secure)");
+        actions.add(() -> {
+            boolean next = !SecureKeyboard.enabled(this);
+            SecureKeyboard.setEnabled(this, next);
+            say(next ? "Vault secure keyboard is on for secret fields."
+                : "System default keyboard is on (tap Use Vault keyboard on any secret field to switch back).", Ui.SECONDARY);
+        });
         names.add(Native.screenshots(this) ? "Screenshots: allowed (tap to forbid)" : "Screenshots: forbidden (tap to allow)");
         actions.add(() -> {
             getSharedPreferences("vault", 0).edit().putBoolean("screenshots", !Native.screenshots(this)).apply();
@@ -844,7 +870,7 @@ public final class VaultActivity extends Activity {
         String clip = Clip.selftest(this);
         JSONObject p1 = new JSONObject();
         try {
-            p1.put("id", "P1").put("what", "the clipboard (Android): a copy marked sensitive, then vault's clear")
+            p1.put("id", "X1").put("what", "the clipboard (Android): a copy marked sensitive, then vault's clear")
               .put("expected", "marked sensitive; cleared; what was there put back")
               .put("actual", clip == null ? "marked sensitive; cleared; what was there put back" : clip)
               .put("pass", clip == null).put("ms", (System.nanoTime() - t0) / 1000000);
@@ -1179,7 +1205,14 @@ public final class VaultActivity extends Activity {
         actions.addView(Ui.button(this, "Cancel", v -> onBackPressed()), Ui.beside(this));
         c.addView(actions, Ui.gap(this, 16));
         c.addView(statusLine());
-        show("edit", scroll(c));
+        SecureKeyboard kb = new SecureKeyboard(this, false);
+        kb.setAutoHide(true);
+        for (Map.Entry<String, EditText> en : inputs.entrySet()) {
+            EditText f = en.getValue();
+            if (Ui.secret(f.getInputType()) || "totp".equals(en.getKey())) kb.bind(f, false, "Done", () -> kb.setVisibility(View.GONE));
+            else kb.hideOnFocus(f);
+        }
+        show("edit", dock(scroll(c), kb));
     }
 
     private static void put(JSONObject o, String key, String value) throws JSONException {
@@ -1274,14 +1307,19 @@ public final class VaultActivity extends Activity {
     }
 
     private void changePassword() {
-        LinearLayout box = Ui.column(this, 16);
+        LinearLayout box = Ui.column(this, 12);
         EditText now = Ui.field(this, "Master password now", Ui.PASSWORD), a = Ui.field(this, "New master password", Ui.PASSWORD),
             b = Ui.field(this, "New, again", Ui.PASSWORD);
         box.addView(Ui.keyboardLine(this));
         box.addView(now);
         box.addView(a, Ui.gap(this, 8));
         box.addView(b, Ui.gap(this, 8));
-        dialog(new AlertDialog.Builder(this).setTitle("Change the master password").setView(box).setPositiveButton("Change", (d, w) -> {
+        SecureKeyboard kb = new SecureKeyboard(this, true);
+        kb.bind(now, false, "Next", a::requestFocus);
+        kb.bind(a, false, "Next", b::requestFocus);
+        kb.bind(b, false, null, null);
+        box.addView(kb, Ui.gap(this, 8));
+        dialog(new AlertDialog.Builder(this).setTitle("Change the master password").setView(scroll(box)).setPositiveButton("Change", (d, w) -> {
             String old = now.getText().toString(), p = a.getText().toString(), q = b.getText().toString();
             if (p.isEmpty() || !p.equals(q)) { say("The new ones are empty or do not match: nothing changed.", Ui.ERROR); return; }
             say("Changing (a few seconds)…", Ui.SECONDARY);
@@ -1630,12 +1668,16 @@ public final class VaultActivity extends Activity {
 
     /** Opened by the recovery code: a new master password is set, or the vault locks again. */
     private void newMaster() {
-        LinearLayout box = Ui.column(this, 16);
+        LinearLayout box = Ui.column(this, 12);
         EditText a = Ui.field(this, "New master password", Ui.PASSWORD), b = Ui.field(this, "Again", Ui.PASSWORD);
         box.addView(Ui.keyboardLine(this));
         box.addView(a);
         box.addView(b, Ui.gap(this, 8));
-        dialog(new AlertDialog.Builder(this).setTitle("Opened: a new master password").setView(box)
+        SecureKeyboard kb = new SecureKeyboard(this, true);
+        kb.bind(a, false, "Next", b::requestFocus);
+        kb.bind(b, false, null, null);
+        box.addView(kb, Ui.gap(this, 8));
+        dialog(new AlertDialog.Builder(this).setTitle("Opened: a new master password").setView(scroll(box))
             .setPositiveButton("Set it", (d, w) -> {
                 String p = a.getText().toString(), q = b.getText().toString();
                 if (p.isEmpty() || !p.equals(q)) {

@@ -41,7 +41,10 @@ Face ID in the Simulator: Features > Face ID > Enrolled, then Matching Face.
 - First start: dark, "No vault on this device yet". Make a new vault: the master password twice; the list says
   "Nothing here yet". Menu > New login with a name, a user, a password and an address: Save shows it. Tap a row: copied;
   pasted again after 30 s, it is gone.
-- Lock, then unlock with the master password (the key derivation takes a moment).
+- Lock, then unlock with the master password (the key derivation takes a moment). Secret fields open Vault's built-in
+  secure keyboard by default (QWERTY + number row, Symbols, Shuffle, and Crockford Base32 for recovery codes); tap
+  System on its header bar (or Menu > Keyboard) to switch to the system default keyboard, and Use Vault keyboard to
+  switch back.
 - Menu > Face ID unlock: on (the master password is asked once). Lock and reopen: Face ID unlocks. Menu > Change the
   master password turns Face ID unlock off and says so.
 - Files: a vault file made by the desktop program, dragged into the Simulator's Files: Menu > Bring in another vault
@@ -79,6 +82,7 @@ declares no tracking and no collection; the one listed API is the file timestamp
 | UISearchController, UISearchResultsUpdating, UISearchBar | ListController.m, CredentialProviderViewController.m | https://developer.apple.com/documentation/uikit/uisearchcontroller |
 | UIStackView, UIScrollView (contentLayoutGuide, frameLayoutGuide), keyboardLayoutGuide | Ui.m | https://developer.apple.com/documentation/uikit/uiview/keyboardlayoutguide |
 | UITextField, UITextView, UISwitch, UIButton with UIAction | Ui.m, EditController.m, GeneratorController.m | https://developer.apple.com/documentation/uikit/uitextfield |
+| UIInputView, UITextField inputView / inputAccessoryView / reloadInputViews, SecRandomCopyBytes | SecureKeyboard.m | https://developer.apple.com/documentation/uikit/uiinputview |
 | UIAlertController with text fields | Ui.m, ListController.m | https://developer.apple.com/documentation/uikit/uialertcontroller |
 | UIPasteboard setItems:options: (UIPasteboardOptionLocalOnly, UIPasteboardOptionExpirationDate) | Ui.m | https://developer.apple.com/documentation/uikit/uipasteboard/setitems(_:options:) |
 | UIDocumentPickerViewController initForOpeningContentTypes:asCopy:, initForExportingURLs:asCopy: | LockController.m, ListController.m | https://developer.apple.com/documentation/uikit/uidocumentpickerviewcontroller |

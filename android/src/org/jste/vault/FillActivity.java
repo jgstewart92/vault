@@ -98,6 +98,9 @@ public final class FillActivity extends Activity {
         page.addView(pw, Ui.gap(this, 12));
         page.addView(go, Ui.gap(this, 12));
         page.addView(status);
+        SecureKeyboard kb = new SecureKeyboard(this, true);
+        kb.bind(pw, false, button, send);
+        page.addView(kb, Ui.gap(this, 12));
         pw.requestFocus();
     }
 

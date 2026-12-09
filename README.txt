@@ -122,6 +122,15 @@ ASK AGAIN
   An item marked "Ask again" (Bitwarden's master password re-prompt) shows, copies, fills or changes its secrets only
   after the master password is typed again. Imported items keep the mark.
 
+BUILT-IN SECURE KEYBOARD
+  On Android and iPhone/iPad, secret fields (master password, setup, recovery code, password changes, ask-again, and
+  secret item fields) open Vault's own built-in keyboard by default so no third-party keyboard app sees what you type.
+  It includes a number row, Shift/Caps, all 95 printable ASCII characters, a dedicated Crockford Base32 layout for
+  recovery codes, and an optional Shuffle button to randomize key positions. Tap System on the keyboard bar (or use
+  Menu > Keyboard) to switch to Android/iOS/macOS's default keyboard anytime, and tap Use Vault keyboard to switch back.
+  In Linux vault-gui, your physical keyboard stays the default; press Ctrl+B (or click Vault keyboard) on Lock, Edit or
+  Ask prompts to open the in-window clickable keyboard.
+
 ANDROID (7 and up)
   Install vault-android.apk from this folder (allow installs from your file manager when Android asks). The app has
   no internet permission. First start: make a vault, or open a vault file (passwords.vault from a computer or

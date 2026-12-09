@@ -9,9 +9,12 @@ Bitwarden's JSON export format padded to 16 KiB multiples inside XChaCha20-Poly1
 wrapped by parallel 4-lane Argon2id (256 MiB, 3 passes, 4 lanes; optional 256-bit keyfile). A 256-bit post-quantum
 ML-KEM-1024 recovery code, once made, opens the file alone if the master password is forgotten and survives routine
 master password changes. Every save writes a backup, then a new file that is read back before it replaces the old one; a
-damaged file opens from its newest good backup. This is vault 0.8.1, with offline Password Health Audit (`vault audit`,
-GUI `Ctrl+H`, Android Menu > Password health audit, Firefox Health), GUI and Android 256-bit keyfile support, live TOTP
-remaining-seconds bars, bit-for-bit reproducible builds, and dual classical + post-quantum release signatures.
+damaged file opens from its newest good backup. This is vault 0.8.1, with a built-in Vault Secure Keyboard across
+Android, iOS/iPadOS, and Linux `vault-gui` (default on phones, optional `Ctrl+B` on desktop, 1-tap switch to the
+system default keyboard anytime, cryptographic key shuffle, and dedicated Crockford Base32 recovery mode), offline
+Password Health Audit (`vault audit`, GUI `Ctrl+H`, Android Menu > Password health audit, Firefox Health), GUI and
+Android 256-bit keyfile support, live TOTP remaining-seconds bars, bit-for-bit reproducible builds, and dual classical +
+post-quantum release signatures.
 
 The core is C23 with no library beyond the C library (plus POSIX threads for parallel Argon2id on Unix): vault.c (the
 file), crypto.c (symmetric primitives and parallel Argon2id), crypto_pq.c (SHA-3, SHAKE, ML-KEM-1024), json.c (JSON and
@@ -96,8 +99,9 @@ What the tests check:
   authenticator codes against RFC 6238; the sample vaults of older versions (test/golden) still open.
 - qc_cases: an independent set of cases (test/qc), each judged by its own rule.
 - apple.sh: the core's Apple code paths compiled on Linux.
-- android/test: the Android app's sign-in form reading, its own windows kept out of other autofill services, and the
-  no-keyboard case, checked from the sources without a phone.
+- android/test: the Android app's sign-in form reading, its own windows kept out of other autofill services, the
+  built-in secure keyboard layout/shuffle/IME-suppression invariants (Android and iOS), and the no-keyboard case,
+  checked from the sources without a phone.
 - offline_rules.sh: no app asks for the network and no code reaches for it.
 - docs_check.sh: no stale or mismatched release-key fingerprints in documentation, Android pinned-browser docs match
   `android/src/org/jste/vault/Form.java`, and `wasm.c` exports only `vault_*` symbols.

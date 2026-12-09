@@ -118,6 +118,7 @@ check: build/palette build/palette_check build/apkcmp build/vault build/vault-as
 	sh android/test/form_check.sh
 	sh android/test/window_check.sh
 	sh android/test/keyboard_check.sh
+	sh android/test/secure_keyboard_check.sh
 	sh android/test/setup_check.sh
 	sh test/offline_rules.sh $(CURDIR) "-I$(CTG) -I$(UI) $(shell pkg-config --cflags $(GUI_PKGS))"
 	sh test/docs_check.sh $(CURDIR)

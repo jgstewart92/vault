@@ -29,6 +29,9 @@ static NSString *const PAGE = @"http://localhost:8765/login.html";
 {
     self.continueAfterFailure = NO;
     app = [XCUIApplication new];
+    // Existing tests drive XCUITest's typeText: (system keyboard); test8SecureKeyboard launches with default settings
+    // (Vault's built-in secure keyboard ON) and taps the in-app keys directly.
+    app.launchArguments = @[@"-vaultSecureKeyboard", @"NO"];
     [app launch];
 }
 
@@ -460,7 +463,7 @@ static void enroll_face(BOOL on)
     NSString *(^back)(double) = ^(double days) {
         return [NSString stringWithFormat:@"<date>%@</date>", [iso stringFromDate:[NSDate dateWithTimeIntervalSinceNow:-days * 86400]]];
     };
-    app.launchArguments = @[@"-practiced", back(15)];
+    app.launchArguments = @[@"-practiced", back(15), @"-vaultSecureKeyboard", @"NO"];
     [app launch];
     XCTAssertTrue([app.navigationBars[@"Vault is locked"] waitForExistenceWithTimeout:30], @"not on the lock screen");
     [self see:@"Practice: unlock with the master password this time."];
@@ -470,12 +473,12 @@ static void enroll_face(BOOL on)
     [self unlock:NEW_MASTER];
     [self onList];
     [app terminate];
-    app.launchArguments = @[@"-practiced", back(1)];
+    app.launchArguments = @[@"-practiced", back(1), @"-vaultSecureKeyboard", @"NO"];
     [app launch];
     BOOL opened = [self face:app.navigationBars.buttons[@"Lock"]];
     [self shot:opened ? @"practiced a day ago: Face ID" : @"practiced a day ago: Face ID did not open it"];
     XCTAssertTrue(opened, @"Face ID did not open the vault when no practice was due");
-    app.launchArguments = @[];
+    app.launchArguments = @[@"-vaultSecureKeyboard", @"NO"];
 }
 
 - (void)test3AutoFill
@@ -644,6 +647,65 @@ static void enroll_face(BOOL on)
     [self lockNow];
     [self unlock:RECOVERED];
     [self shot:@"the new master password opens it"];
+}
+
+/** After test7 (Face ID off, password = RECOVERED): launch with real default settings (Vault's built-in secure keyboard
+    ON by default), exercise Shift, Symbols, Del/Clear, Shuffle, unlock strictly by tapping Vault Secure Keyboard keys,
+    and verify 1-tap switching to System default and back. */
+- (void)test8SecureKeyboard
+{
+    part = @"8";
+    [app terminate];
+    app.launchArguments = @[];   // real user default: Vault Secure Keyboard ON
+    [app launch];
+    XCTAssertTrue([app.navigationBars[@"Vault is locked"] waitForExistenceWithTimeout:30], @"not on the lock screen");
+    XCUIElement *pw = [self field:@"Master password" in:app];
+    XCTAssertTrue([pw waitForExistenceWithTimeout:10], @"no master password field");
+    if (![app.buttons[@"vk-switch-system"] waitForExistenceWithTimeout:5]) [pw tap];
+    XCTAssertTrue([app.buttons[@"vk-switch-system"] waitForExistenceWithTimeout:10], @"Vault secure keyboard did not appear by default");
+    XCTAssertTrue(app.buttons[@"vk-shuffle"].exists && app.buttons[@"vk-key-a"].exists, @"Vault secure keyboard keys missing");
+    [self shot:@"vault secure keyboard default"];
+
+    // Shift once -> uppercase -> auto-releases; Symbols page -> punctuation -> back; Clear empties field
+    [app.buttons[@"vk-shift"] tap];
+    XCTAssertTrue([app.buttons[@"vk-key-A"] waitForExistenceWithTimeout:5], @"Shift did not show uppercase keys");
+    [app.buttons[@"vk-key-A"] tap];
+    XCTAssertTrue([app.buttons[@"vk-key-a"] waitForExistenceWithTimeout:5], @"Shift did not release after one character");
+    [app.buttons[@"vk-mode"] tap];
+    XCTAssertTrue([app.buttons[@"vk-key-!"] waitForExistenceWithTimeout:5], @"Symbols page did not open");
+    [app.buttons[@"vk-key-!"] tap];
+    [app.buttons[@"vk-mode"] tap];
+    XCTAssertTrue([app.buttons[@"vk-key-a"] waitForExistenceWithTimeout:5], @"ABC did not return to QWERTY");
+    [app.buttons[@"vk-del"] tap];
+    [app.buttons[@"vk-clear"] tap];
+
+    // Shuffle toggle on and off
+    [app.buttons[@"vk-shuffle"] tap];
+    [self shot:@"vault secure keyboard shuffled"];
+    [app.buttons[@"vk-shuffle"] tap];
+
+    // Type RECOVERED ("set by the recovery code") strictly through Vault Secure Keyboard taps and unlock
+    for (NSUInteger i = 0; i < RECOVERED.length; i++) {
+        NSString *ch = [RECOVERED substringWithRange:NSMakeRange(i, 1)];
+        NSString *aid = [ch isEqualToString:@" "] ? @"vk-space" : [@"vk-key-" stringByAppendingString:ch];
+        XCUIElement *k = app.buttons[aid].firstMatch;
+        XCTAssertTrue([k waitForExistenceWithTimeout:5], @"no secure key %@", aid);
+        [k tap];
+    }
+    [app.buttons[@"vk-done"] tap];
+    [self onList];
+    [self shot:@"unlocked by vault secure keyboard"];
+
+    // Lock again and verify 1-tap toggle to System default and back to Vault keyboard
+    [self lockNow];
+    XCUIElement *pw2 = [self field:@"Master password" in:app];
+    if (![app.buttons[@"vk-switch-system"] waitForExistenceWithTimeout:5]) [pw2 tap];
+    XCTAssertTrue([app.buttons[@"vk-switch-system"] waitForExistenceWithTimeout:10], @"no System switch button");
+    [app.buttons[@"vk-switch-system"] tap];
+    XCTAssertTrue([app.buttons[@"vk-switch-vault"] waitForExistenceWithTimeout:10], @"System mode did not show Use Vault keyboard bar");
+    [self shot:@"switched to system keyboard"];
+    [app.buttons[@"vk-switch-vault"] tap];
+    XCTAssertTrue([app.buttons[@"vk-switch-system"] waitForExistenceWithTimeout:10], @"Use Vault keyboard did not restore Vault keyboard");
 }
 
 /** The list's Lock, then the lock screen; what is on the screen kept when it does not come. */

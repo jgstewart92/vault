@@ -3,6 +3,7 @@
 #import "SelftestController.h"
 #import "SceneDelegate.h"
 #import "Keychain.h"
+#import "SecureKeyboard.h"
 #import "Ui.h"
 #import "Core.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -109,6 +110,9 @@ static void showList(NSString *note, BOOL warns)
                                          font:[Ui body] color:[Ui secondary]]];
         // not marked as a new password: iOS would offer one of its own and keep it in iCloud Keychain
         UITextField *a = [Ui field:@"Master password" secret:YES], *b = [Ui field:@"Again" secret:YES];
+        __weak UITextField *weakB = b;
+        [SecureKeyboard attachTo:a codeMode:NO doneTitle:@"Next" onDone:^{ [weakB becomeFirstResponder]; }];
+        [SecureKeyboard attachTo:b codeMode:NO doneTitle:@"Done" onDone:^{ [weakB resignFirstResponder]; }];
         madeA = a;
         madeB = b;
         [column addArrangedSubview:a];
@@ -134,6 +138,8 @@ static void showList(NSString *note, BOOL warns)
         UITextField *pw = [Ui field:@"Master password" secret:YES];
         pw.returnKeyType = UIReturnKeyGo;
         [pw addTarget:self action:@selector(unlockFrom:) forControlEvents:UIControlEventEditingDidEndOnExit];
+        __weak UITextField *weakPw = pw;
+        [SecureKeyboard attachTo:pw codeMode:NO doneTitle:@"Unlock" onDone:^{ if (weakPw) [weak unlockFrom:weakPw]; }];
         [column addArrangedSubview:pw];
         [column addArrangedSubview:[Ui button:@"Unlock" action:^{ [weak unlockFrom:pw]; }]];
         if ([Keychain hasKey]) [column addArrangedSubview:[Ui button:@"Unlock with Face ID" action:^{ [weak faceID]; }]];
@@ -256,9 +262,7 @@ static void showList(NSString *note, BOOL warns)
     [a addTextFieldWithConfigurationHandler:^(UITextField *f) {
         f.placeholder = @"Recovery code";
         f.secureTextEntry = YES;   // a secret: no keyboard learning, no screen recording of it
-        f.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
-        f.autocorrectionType = UITextAutocorrectionTypeNo;
-        f.spellCheckingType = UITextSpellCheckingTypeNo;
+        [SecureKeyboard attachTo:f codeMode:YES doneTitle:nil onDone:nil];
     }];
     __weak UIAlertController *weakAlert = a;
     __weak LockController *weak = self;
@@ -281,7 +285,11 @@ static void showList(NSString *note, BOOL warns)
         message:@"The recovery code opened the vault. From now on it opens with this master password, and the code keeps working."
         preferredStyle:UIAlertControllerStyleAlert];
     for (NSString *p in @[@"New master password", @"Again"])
-        [a addTextFieldWithConfigurationHandler:^(UITextField *f) { f.placeholder = p; f.secureTextEntry = YES; }];
+        [a addTextFieldWithConfigurationHandler:^(UITextField *f) {
+            f.placeholder = p;
+            f.secureTextEntry = YES;
+            [SecureKeyboard attachTo:f codeMode:NO doneTitle:nil onDone:nil];
+        }];
     __weak UIAlertController *weakAlert = a;
     __weak LockController *weak = self;
     [a addAction:[UIAlertAction actionWithTitle:@"Set it" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {

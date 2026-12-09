@@ -6,6 +6,7 @@
 #import "LockController.h"
 #import "SceneDelegate.h"
 #import "Keychain.h"
+#import "SecureKeyboard.h"
 #import "Ui.h"
 #import "Core.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -109,8 +110,10 @@ static NSString *kind(NSInteger type)
         [UIAction actionWithTitle:@"Export, not encrypted" image:nil identifier:nil handler:^(UIAction *x) { [weak exportPlain]; }],
     ]];
     NSString *face = [Keychain hasKey] ? @"Face ID unlock: on (tap to turn off)" : @"Face ID unlock: off (tap to turn on)";
+    NSString *kbd = [SecureKeyboard enabled] ? @"Keyboard: Vault secure (tap for system default)" : @"Keyboard: System default (tap for Vault secure)";
     UIMenu *safety = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[
         [UIAction actionWithTitle:face image:nil identifier:nil handler:^(UIAction *x) { [weak faceID]; }],
+        [UIAction actionWithTitle:kbd image:nil identifier:nil handler:^(UIAction *x) { [weak keyboardSwitch]; }],
         [UIAction actionWithTitle:@"Change the master password" image:nil identifier:nil handler:^(UIAction *x) { [weak changePassword]; }],
         [UIAction actionWithTitle:@"Recovery code" image:nil identifier:nil handler:^(UIAction *x) { [weak recoveryCode]; }],
         [UIAction actionWithTitle:@"Check the vault file" image:nil identifier:nil handler:^(UIAction *x) { [weak check]; }],
@@ -337,6 +340,16 @@ static NSString *exportPath(void) { return [NSTemporaryDirectory() stringByAppen
 
 // ---- the master password, Face ID, the file ----
 
+- (void)keyboardSwitch
+{
+    BOOL next = ![SecureKeyboard enabled];
+    [SecureKeyboard setEnabled:next];
+    [self menus];
+    [Ui tell:self title:next ? @"Vault secure keyboard is on" : @"System default keyboard is on"
+     message:next ? @"Secret fields use Vault's built-in keyboard instead of the system or third-party keyboards."
+                  : @"Secret fields use the system default keyboard. Tap Use Vault keyboard above the keyboard to switch back."];
+}
+
 - (void)faceID
 {
     __weak ListController *weak = self;
@@ -446,7 +459,11 @@ static NSString *exportPath(void) { return [NSTemporaryDirectory() stringByAppen
 - (void)askFilePassword:(NSString *)why then:(void (^)(NSString *typed))then
 {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"File password of the export" message:why preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *f) { f.placeholder = @"File password"; f.secureTextEntry = YES; }];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *f) {
+        f.placeholder = @"File password";
+        f.secureTextEntry = YES;
+        [SecureKeyboard attachTo:f codeMode:NO doneTitle:nil onDone:nil];
+    }];
     __weak UIAlertController *weakAlert = a;
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:@"Import" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
@@ -460,7 +477,11 @@ static NSString *exportPath(void) { return [NSTemporaryDirectory() stringByAppen
 {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Change the master password" message:nil preferredStyle:UIAlertControllerStyleAlert];
     for (NSString *p in @[@"Master password now", @"New master password", @"New, again"])
-        [a addTextFieldWithConfigurationHandler:^(UITextField *f) { f.placeholder = p; f.secureTextEntry = YES; }];
+        [a addTextFieldWithConfigurationHandler:^(UITextField *f) {
+            f.placeholder = p;
+            f.secureTextEntry = YES;
+            [SecureKeyboard attachTo:f codeMode:NO doneTitle:nil onDone:nil];
+        }];
     __weak UIAlertController *weakAlert = a;
     __weak ListController *weak = self;
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];

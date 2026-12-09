@@ -62,10 +62,86 @@ static int pending_action, pending_arg;
 /* clickable places, rebuilt each frame */
 typedef enum { H_ROW, H_FILTER, H_COPY_USER, H_COPY_PASS, H_COPY_CODE, H_COPY_TEXT, H_REVEAL, H_EDIT, H_TRASH, H_RESTORE,
                H_LOCK, H_HEALTH, H_NEW, H_GEN, H_FIELD, H_GEN_TOGGLE, H_GEN_USE, H_SAVE, H_DISCARD,
-               H_MADE_MAKE, H_MADE_KIND, H_MADE_USE, H_KF_PICK, H_KF_NEW, H_KF_CLEAR } Action;
+               H_MADE_MAKE, H_MADE_KIND, H_MADE_USE, H_KF_PICK, H_KF_NEW, H_KF_CLEAR,
+               H_VKB_TOGGLE, H_VKB_SHUFFLE, H_VKB_MODE, H_VKB_SHIFT, H_VKB_CHAR, H_VKB_DEL, H_VKB_CLEAR, H_VKB_DONE } Action;
 typedef struct { float x, y, w, h; Action action; int arg; const char *text; } Hit;
 static Hit hits[256];
 static int hit_count;
+
+/* In-window Vault Secure Keyboard (default OFF on desktop; Ctrl+B or button toggles).
+   Clicks write straight into the active field with zero OS keystroke events. */
+enum { VKB_QWERTY, VKB_SYMBOLS, VKB_CROCKFORD };
+enum { VKB_SHIFT_OFF, VKB_SHIFT_ONCE, VKB_SHIFT_CAPS };
+static bool vkb_on, vkb_shuffled;
+static int vkb_mode, vkb_shift;
+static char vkb_digits[10], vkb_letters[26], vkb_symbols[32], vkb_crock_digits[10], vkb_crock_letters[22];
+
+static void vkb_shuffle_buf(char *a, size_t n)
+{
+    for (size_t i = n; i > 1; i--) {
+        uint32_t bound = (uint32_t)i, limit = UINT32_MAX - (UINT32_MAX % bound), r = 0;
+        do {
+            if (!random_bytes(&r, sizeof r)) return;
+        } while (r >= limit);
+        size_t j = (size_t)(r % bound);
+        char t = a[i - 1];
+        a[i - 1] = a[j];
+        a[j] = t;
+    }
+}
+
+static void vkb_reset_order(bool do_shuffle)
+{
+    static const char base_d[] = "1234567890";
+    static const char base_l[] = "qwertyuiopasdfghjklzxcvbnm";
+    static const char base_s[] = "!@#$%^&*()-_=+[]{}\\|;:'\",.<>/?`~";
+    static const char base_cd[] = "0123456789";
+    static const char base_cl[] = "ABCDEFGHJKMNPQRSTVWXYZ";
+    memcpy(vkb_digits, base_d, sizeof vkb_digits);
+    memcpy(vkb_letters, base_l, sizeof vkb_letters);
+    memcpy(vkb_symbols, base_s, sizeof vkb_symbols);
+    memcpy(vkb_crock_digits, base_cd, sizeof vkb_crock_digits);
+    memcpy(vkb_crock_letters, base_cl, sizeof vkb_crock_letters);
+    if (do_shuffle) {
+        vkb_shuffle_buf(vkb_digits, sizeof vkb_digits);
+        vkb_shuffle_buf(vkb_letters, sizeof vkb_letters);
+        vkb_shuffle_buf(vkb_symbols, sizeof vkb_symbols);
+        vkb_shuffle_buf(vkb_crock_digits, sizeof vkb_crock_digits);
+        vkb_shuffle_buf(vkb_crock_letters, sizeof vkb_crock_letters);
+    }
+}
+
+static void vkb_ensure(void)
+{
+    if (!vkb_digits[0]) vkb_reset_order(false);
+}
+
+static bool made_chars, made_gone;
+
+static Field *vkb_target(bool *multiline)
+{
+    if (multiline) *multiline = false;
+    if (asking) return &sec->reprompt;
+    if (screen == LOCKED) {
+        if (creating && made_gone) return NULL;
+        return (creating || renewing) && on_again ? &sec->again : &sec->password;
+    }
+    if (screen == EDIT && ef_focus >= 0 && ef_focus < ef_count &&
+        ef[ef_focus].kind != K_FAVORITE && ef[ef_focus].kind != K_REPROMPT) {
+        if (multiline) *multiline = ef[ef_focus].multiline;
+        return &sec->edit[ef_focus];
+    }
+    return NULL;
+}
+
+static void vkb_toggle(void)
+{
+    vkb_ensure();
+    vkb_on = !vkb_on;
+    vkb_shift = VKB_SHIFT_OFF;
+    if (vkb_on) vkb_mode = (screen == LOCKED && recovering && !asking) ? VKB_CROCKFORD : VKB_QWERTY;
+    dirty = 1;
+}
 
 static void hit(float x, float y, float w, float h, Action a, int arg, const char *text)
 {
@@ -402,7 +478,6 @@ static unsigned audit_flags_for(const Json *it, long *reuse_count)
    was made it is wiped, with the fields that hold it, and the screen shows nothing but Resume, which makes a new one. */
 enum { MADE_SECONDS = 300 };
 static int made_seconds = MADE_SECONDS;   /* tests shorten it */
-static bool made_chars, made_gone;
 static Uint64 made_at;
 static char made_said[300];
 
@@ -467,6 +542,9 @@ static void lock(void)
     banner[0] = 0;
     creating = !vault_present(vault_path);
     on_again = recovering = renewing = false;
+    vkb_shift = VKB_SHIFT_OFF;
+    vkb_mode = VKB_QWERTY;
+    vkb_ensure();
     SDL_StartTextInput(win);
     dirty = 1;
 }
@@ -793,14 +871,107 @@ static void draw_made(int x, int y, int w)
     button("Use this password  Ctrl+U", (float)x, (float)(y + 3 * lh), H_MADE_USE, 0, false);
 }
 
+static int vkb_height(void) { return 6 * (lh + 8) + 18; }
+
+static void vkb_key(const char *label, float x, float y, float w, float h, Action a, int arg, bool accent)
+{
+    fill(accent ? G_HOVER : G_SURFACE, x, y, w, h);
+    fill(accent ? G_FOCUS : G_SEP, x, y + h - 1, w, 1);
+    int tx = (int)(x + (w - (float)((int)utf8_cells(label) * cw)) / 2.0f);
+    if (tx < (int)x + 2) tx = (int)x + 2;
+    draw_str(label, accent ? G_FOCUS : G_TEXT, tx, (int)y + 3);
+    hit(x, y, w, h, a, arg, NULL);
+}
+
+static void draw_vkb(int x, int y, int w)
+{
+    vkb_ensure();
+    int h = vkb_height();
+    fill(G_SEP, (float)(x - 1), (float)(y - 1), (float)(w + 2), (float)(h + 2));
+    fill(G_RECESSED, (float)x, (float)y, (float)w, (float)h);
+    int pad = cw / 2, gap = 4, kh = lh + 6;
+    int rx = x + pad, rw = w - 2 * pad, ry = y + 4;
+    const char *title = vkb_mode == VKB_CROCKFORD ? "● Vault keyboard (code)"
+        : vkb_shuffled ? "● Vault keyboard (shuffled)" : "● Vault keyboard";
+    draw_fit(title, G_READING, rx, ry + 2, (rw - 28 * cw) / cw);
+    button("Shuffle", (float)(rx + rw - 27 * cw), (float)ry, H_VKB_SHUFFLE, 0, vkb_shuffled);
+    button("System  Ctrl+B", (float)(rx + rw - 16 * cw), (float)ry, H_VKB_TOGGLE, 0, false);
+    ry += lh + 8;
+
+    const char *r0 = vkb_mode == VKB_CROCKFORD ? vkb_crock_digits : vkb_mode == VKB_SYMBOLS ? vkb_symbols : vkb_digits;
+    const char *r1 = vkb_mode == VKB_CROCKFORD ? vkb_crock_letters : vkb_mode == VKB_SYMBOLS ? vkb_symbols + 10 : vkb_letters;
+    const char *r2 = vkb_mode == VKB_CROCKFORD ? vkb_crock_letters + 8 : vkb_mode == VKB_SYMBOLS ? vkb_symbols + 20 : vkb_letters + 10;
+    const char *r3 = vkb_mode == VKB_CROCKFORD ? vkb_crock_letters + 16 : vkb_mode == VKB_SYMBOLS ? vkb_symbols + 28 : vkb_letters + 19;
+    int n0 = 10, n1 = vkb_mode == VKB_CROCKFORD ? 8 : 10, n2 = vkb_mode == VKB_CROCKFORD ? 8 : vkb_mode == VKB_SYMBOLS ? 8 : 9;
+    int n3 = vkb_mode == VKB_CROCKFORD ? 6 : vkb_mode == VKB_SYMBOLS ? 4 : 7;
+    const char *rows_src[3] = {r0, r1, r2};
+    int rows_n[3] = {n0, n1, n2};
+    bool upper = vkb_mode == VKB_QWERTY && vkb_shift != VKB_SHIFT_OFF;
+
+    for (int r = 0; r < 3; r++) {
+        float kw = (float)(rw - (rows_n[r] - 1) * gap) / (float)rows_n[r];
+        for (int i = 0; i < rows_n[r]; i++) {
+            char ch = rows_src[r][i];
+            if (r > 0 && upper && ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+            char lbl[2] = {ch, 0};
+            vkb_key(lbl, (float)rx + (float)i * (kw + (float)gap), (float)ry, kw, (float)kh, H_VKB_CHAR, (unsigned char)ch, false);
+        }
+        ry += kh + gap;
+    }
+
+    /* Row 3: left modifier + remaining chars + Del */
+    float side = (float)rw * 0.14f;
+    float mid_w = (float)rw - 2.0f * side - 2.0f * (float)gap;
+    if (vkb_mode == VKB_QWERTY) {
+        const char *sl = vkb_shift == VKB_SHIFT_CAPS ? "CAPS" : vkb_shift == VKB_SHIFT_ONCE ? "SHFT" : "shft";
+        vkb_key(sl, (float)rx, (float)ry, side, (float)kh, H_VKB_SHIFT, 0, vkb_shift != VKB_SHIFT_OFF);
+    } else if (vkb_mode == VKB_SYMBOLS) {
+        vkb_key("ABC", (float)rx, (float)ry, side, (float)kh, H_VKB_MODE, VKB_QWERTY, false);
+    } else {
+        vkb_key("-", (float)rx, (float)ry, side, (float)kh, H_VKB_CHAR, '-', false);
+    }
+    float kw3 = (mid_w - (float)(n3 - 1) * (float)gap) / (float)n3;
+    float mx = (float)rx + side + (float)gap;
+    for (int i = 0; i < n3; i++) {
+        char ch = r3[i];
+        if (upper && ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+        char lbl[2] = {ch, 0};
+        vkb_key(lbl, mx + (float)i * (kw3 + (float)gap), (float)ry, kw3, (float)kh, H_VKB_CHAR, (unsigned char)ch, false);
+    }
+    vkb_key("Del", (float)rx + (float)rw - side, (float)ry, side, (float)kh, H_VKB_DEL, 0, false);
+    ry += kh + gap;
+
+    /* Row 4: mode switch, Clear, Space, Done */
+    float w_mode = (float)rw * 0.15f, w_clr = (float)rw * 0.14f, w_done = (float)rw * 0.20f;
+    float w_spc = (float)rw - w_mode - w_clr - w_done - 3.0f * (float)gap;
+    float bx = (float)rx;
+    if (vkb_mode == VKB_CROCKFORD)
+        vkb_key("ABC", bx, (float)ry, w_mode, (float)kh, H_VKB_MODE, VKB_QWERTY, false);
+    else if (screen == LOCKED && recovering && !asking)
+        vkb_key("CODE", bx, (float)ry, w_mode, (float)kh, H_VKB_MODE, VKB_CROCKFORD, false);
+    else
+        vkb_key(vkb_mode == VKB_SYMBOLS ? "ABC" : "?123", bx, (float)ry, w_mode, (float)kh,
+                H_VKB_MODE, vkb_mode == VKB_SYMBOLS ? VKB_QWERTY : VKB_SYMBOLS, vkb_mode == VKB_SYMBOLS);
+    bx += w_mode + (float)gap;
+    vkb_key("Clear", bx, (float)ry, w_clr, (float)kh, H_VKB_CLEAR, 0, false);
+    bx += w_clr + (float)gap;
+    vkb_key("Space", bx, (float)ry, w_spc, (float)kh, H_VKB_CHAR, ' ', false);
+    bx += w_spc + (float)gap;
+    const char *done_lbl = asking ? "OK" : screen == EDIT ? "Hide"
+        : (creating || renewing) && !on_again ? "Next" : creating ? "Make" : "Unlock";
+    vkb_key(done_lbl, bx, (float)ry, w_done, (float)kh, H_VKB_DONE, 0, true);
+}
+
 static void draw_locked(void)
 {
-    int w = SDL_min(out_w - 4 * cw, 64 * cw), x = (out_w - w) / 2, y = out_h / 3 - 3 * lh;
+    int w = SDL_min(out_w - 4 * cw, 64 * cw), x = (out_w - w) / 2;
+    int y = vkb_on ? SDL_max(lh, out_h / 8 - lh) : out_h / 3 - 3 * lh;
     if (creating && made_gone) {   /* the time ran out: nothing of it, nothing else, until Resume */
         button("Resume  Enter", (float)((out_w - 14 * cw) / 2), (float)(out_h / 2 - lh), H_MADE_MAKE, 0, false);
         return;
     }
     draw_str(creating ? "Make a vault" : "vault", G_HEADING, x, y);   /* a screen's title: heading yellow */
+    if (!vkb_on) button("Vault keyboard  Ctrl+B", (float)(x + w - 24 * cw), (float)y, H_VKB_TOGGLE, 0, false);
     draw_fit(vault_path, G_SECONDARY, x, y + lh, w / cw);
     y += 3 * lh;
     draw_str(creating || renewing ? "New master password" : recovering ? "Recovery code" : "Master password", G_SECONDARY, x, y);
@@ -825,7 +996,7 @@ static void draw_locked(void)
                           : "Opened with the recovery code, which keeps working after this.", G_WARNING, x, ky + 2 * lh, w / cw);
         draw_fit(creating ? "Tab moves between the two; Enter makes the vault." : "Tab moves between the two; Enter sets it.", G_SECONDARY,
                  x, ky + 3 * lh, w / cw);
-        if (creating) draw_made(x, ky + 5 * lh, w);
+        if (creating && !vkb_on) draw_made(x, ky + 5 * lh, w);
     } else {
         draw_fit(recovering ? "Enter opens it with the recovery code. Ctrl+R: the master password instead."
                             : "Enter opens it. Ctrl+R: the recovery code instead. Esc Esc closes.", G_SECONDARY, x, y + 3 * lh, w / cw);
@@ -842,6 +1013,11 @@ static void draw_locked(void)
                 button("Choose  Ctrl+K", (float)(x + 30 * cw), (float)ky, H_KF_PICK, 0, false);
             }
         }
+    }
+    if (vkb_on) {
+        int vy = out_h - vkb_height() - 2 * lh;
+        if (vy < y + 7 * lh) vy = y + 7 * lh;
+        draw_vkb(x, vy, w);
     }
 }
 
@@ -1088,6 +1264,11 @@ static void draw_edit(void)
     button("Save  Ctrl+S", (float)x, (float)y, H_SAVE, 0, false);
     button("Drop changes  F8", (float)(x + 15 * cw), (float)y, H_DISCARD, 0, false);
     button("Make a password  Ctrl+G", (float)(x + 35 * cw), (float)y, H_GEN, 1, false);
+    button(vkb_on ? "System keyboard  Ctrl+B" : "Vault keyboard  Ctrl+B", (float)(x + 61 * cw), (float)y, H_VKB_TOGGLE, 0, vkb_on);
+    if (vkb_on) {
+        int kw = SDL_min(out_w - 4 * cw, 64 * cw);
+        draw_vkb((out_w - kw) / 2, out_h - vkb_height() - 2 * lh, kw);
+    }
 }
 
 static void draw_generator(void)
@@ -1141,6 +1322,7 @@ static void draw_help(void)
         "             I  import an export: Bitwarden .json (plain or password-protected), CSV",
         "             P  on the code shown: save a page to print", "",
         "Lock screen: Ctrl+K chooses a 256-bit keyfile, Ctrl+X clears it.",
+        "Ctrl+B       Toggle Vault's on-screen keyboard on Lock, Edit and Ask prompts.",
         "The vault locks after 15 minutes without input.",
         "Every save keeps a backup; a damaged vault opens from the newest good one."};
     int rows = (int)SDL_arraysize(lines) + 1, pad = 2 * cw, w = SDL_min(out_w - 2 * cw, 66 * cw), h = rows * lh + 2 * pad;
@@ -1235,6 +1417,7 @@ static void make_code(void)
     }
     code_confirm = false;
     asking = true;   /* the master password again: an unlocked window left alone makes no code */
+    hit_count = 0;
     pending_action = ASK_CODE;
     field_clear(&sec->reprompt);
     SDL_StartTextInput(win);
@@ -1329,14 +1512,16 @@ static void render(void)
     }
     if (modal_open()) hit_count = 0;   /* modal overlays block all background hits */
     if (asking) {
-        int w = SDL_min(out_w - 4 * cw, 64 * cw), x = (out_w - w) / 2, y = out_h / 3;
+        int w = SDL_min(out_w - 4 * cw, 64 * cw), x = (out_w - w) / 2, y = vkb_on ? SDL_max(lh, out_h / 6) : out_h / 3;
         fill(G_SEP, (float)(x - 1), (float)(y - 1), (float)(w + 2), (float)(6 * lh + 2));
         fill(G_ELEVATED, (float)x, (float)y, (float)w, (float)(6 * lh));
         draw_fit(pending_action == ASK_FILE ? ask_why : pending_action == ASK_CODE ? "A recovery code: the master password first" :
                  "This item asks for the master password",
                  G_TEXT, x + 2 * cw, y + lh, w / cw - 4);
         draw_field(&sec->reprompt, x + 2 * cw, y + 2 * lh + lh / 2, w / cw - 5, true, true, false);
-        draw_fit("Enter goes on · Esc gives up", G_SECONDARY, x + 2 * cw, y + 4 * lh + lh / 2, w / cw - 4);
+        draw_fit("Enter goes on · Esc gives up", G_SECONDARY, x + 2 * cw, y + 4 * lh + lh / 2, w / cw - 28);
+        button(vkb_on ? "System  Ctrl+B" : "Vault keyboard  Ctrl+B", (float)(x + w - 26 * cw), (float)(y + 4 * lh + lh / 2 - 2), H_VKB_TOGGLE, 0, vkb_on);
+        if (vkb_on) draw_vkb(x, y + 6 * lh + lh / 2, w);
     }
     if (st_shown) draw_selftest();
     if (audit_shown) draw_audit();
@@ -1390,6 +1575,7 @@ static void guarded(int action, int arg)
     if (action == H_REVEAL && reveal) { reveal = false; dirty = 1; return; }   /* hiding asks nothing */
     if (!item_reprompt(it) || it == verified) { perform(action, arg); return; }
     asking = true;
+    hit_count = 0;
     pending_action = action;
     pending_arg = arg;
     field_clear(&sec->reprompt);
@@ -1407,6 +1593,7 @@ static void import_picked(const char *password)
     if (ask) {
         ask_why = password ? "Wrong file password: type it again" : "File password of this Bitwarden export (set when exported)";
         asking = true;
+        hit_count = 0;
         pending_action = ASK_FILE;
         field_clear(&sec->reprompt);
         SDL_StartTextInput(win);
@@ -1485,6 +1672,38 @@ static void act(const Hit *h)
     case H_GEN_USE: use_generated(); break;
     case H_SAVE: finish_edit(true); break;
     case H_DISCARD: finish_edit(false); break;
+    case H_VKB_TOGGLE: vkb_toggle(); break;
+    case H_VKB_SHUFFLE: vkb_shuffled = !vkb_shuffled; vkb_reset_order(vkb_shuffled); break;
+    case H_VKB_MODE: vkb_mode = h->arg; vkb_shift = VKB_SHIFT_OFF; break;
+    case H_VKB_SHIFT: if (vkb_mode == VKB_QWERTY) vkb_shift = (vkb_shift + 1) % 3; break;
+    case H_VKB_CHAR: {
+        bool ml = false;
+        Field *f = vkb_target(&ml);
+        if (f) {
+            char ch[2] = {(char)h->arg, 0};
+            field_insert(f, ch, ml);
+            if (vkb_mode == VKB_QWERTY && vkb_shift == VKB_SHIFT_ONCE) vkb_shift = VKB_SHIFT_OFF;
+        }
+        break;
+    }
+    case H_VKB_DEL: {
+        bool ml = false;
+        Field *f = vkb_target(&ml);
+        if (f) field_key(f, SDLK_BACKSPACE, 0, ml);
+        break;
+    }
+    case H_VKB_CLEAR: {
+        Field *f = vkb_target(NULL);
+        if (f) field_clear(f);
+        break;
+    }
+    case H_VKB_DONE:
+        if (asking) answer_reprompt();
+        else if (screen == LOCKED) {
+            if ((creating || renewing) && !on_again) on_again = true;
+            else { try_unlock(); on_again = false; }
+        } else if (screen == EDIT) vkb_on = false;
+        break;
     }
     dirty = 1;
 }
@@ -1544,20 +1763,22 @@ static void key(const SDL_KeyboardEvent *e)
         return;
     }
     if (asking) {
-        if (k == SDLK_RETURN || k == SDLK_KP_ENTER) answer_reprompt();
+        if (ctrl && k == SDLK_B) vkb_toggle();
+        else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) answer_reprompt();
         else field_key(&sec->reprompt, k, e->mod, false);
         dirty = 1;
         return;
     }
     if (screen == LOCKED) {
         if (creating && made_gone) { if (k == SDLK_RETURN || k == SDLK_KP_ENTER || (k == SDLK_G && ctrl)) make_one(); return; }
+        if (ctrl && k == SDLK_B) { vkb_toggle(); return; }
         if (creating && ctrl && k == SDLK_G) { make_one(); return; }
         if (creating && ctrl && k == SDLK_T) { made_chars = !made_chars; make_one(); return; }
         if (creating && ctrl && k == SDLK_U) { use_made(); return; }
         if (k == SDLK_TAB && (creating || renewing)) { on_again = !on_again; dirty = 1; return; }
         if (k == SDLK_K && ctrl && !recovering) { SDL_ShowOpenFileDialog(picked_file, (void *)(intptr_t)PICK_KEYFILE, win, KEY_FILES, 1, NULL, false); return; }
         if (k == SDLK_X && ctrl && !recovering && keyfile_path[0]) { keyfile_path[0] = 0; say(G_SECONDARY, "%sKeyfile cleared", NULL); return; }
-        if (k == SDLK_R && ctrl && !creating && !renewing) { recovering = !recovering; field_clear(&sec->password); dirty = 1; return; }
+        if (k == SDLK_R && ctrl && !creating && !renewing) { recovering = !recovering; vkb_mode = recovering ? VKB_CROCKFORD : VKB_QWERTY; field_clear(&sec->password); dirty = 1; return; }
         if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { try_unlock(); on_again = false; }
         else field_key((creating || renewing) && on_again ? &sec->again : &sec->password, k, e->mod, false);
         return;
@@ -1580,6 +1801,7 @@ static void key(const SDL_KeyboardEvent *e)
         return;
     }
     if (screen == EDIT) {
+        if (ctrl && k == SDLK_B) { vkb_toggle(); return; }
         if (ctrl && k == SDLK_S) finish_edit(true);
         else if (k == SDLK_F8) finish_edit(false);
         else if (ctrl && k == SDLK_G) open_generator(true);
@@ -1639,6 +1861,14 @@ static void event(SDL_Event *e)
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         last_input = SDL_GetTicks();
+        if (asking) {
+            for (int i = hit_count - 1; i >= 0; i--)
+                if (e->button.x >= hits[i].x && e->button.x < hits[i].x + hits[i].w && e->button.y >= hits[i].y && e->button.y < hits[i].y + hits[i].h) {
+                    act(&hits[i]);
+                    break;
+                }
+            break;
+        }
         if (modal_open()) break;   /* no click-through to background controls while a modal is open */
         for (int i = hit_count - 1; i >= 0; i--)
             if (e->button.x >= hits[i].x && e->button.x < hits[i].x + hits[i].w && e->button.y >= hits[i].y && e->button.y < hits[i].y + hits[i].h) {
