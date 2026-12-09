@@ -1,0 +1,6 @@
+Linux 7.0.0-1020-azure x86_64
+gcc (GCC) 16.2.1 20260810
+clang version 23.1.5
+Mozilla Firefox 161.0.1
+openjdk version "17.0.21.1" 2026-11-17
+Android SDK: build-tools 34.0.0 35.0.0 35.0.1 36.0.0 36.1.0 37.0.0 ndk 27.3.13750724 29.0.14206865 30.0.16248370 

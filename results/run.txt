@@ -1,0 +1,64 @@
+run 4, commit b6aa9fa49042c028139960f159414a3ddac8707f
+start 2026-12-09T01:14:02Z
+end 2026-12-09T02:21:50Z
+make check: success
+caught pbkdf2-length: FAIL test/crypto_test.c:216 pbkdf2-sha256 rfc7914 2
+caught hkdf-counter: FAIL test/crypto_test.c:242 hkdf-expand rfc5869 a.1
+caught hkdf-chain: FAIL test/crypto_test.c:242 hkdf-expand rfc5869 a.1
+caught cli-no-file-password: cli FAIL: a protected export (PBKDF2): a wrong file password, then the right one
+caught gui-file-password-as-master: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:376 import: a wrong file password asks again: File 
+caught wait-none: FAIL test/vault_test.c:3214 wait: the 5th wrong (a recovery code) starts 30 s, its end shown: Wrong recovery c
+caught wait-no-reset: FAIL test/vault_test.c:3248 wait: a right password ends the count (no build/test-wait/test.vault.wait)
+caught wait-no-cap: FAIL test/vault_test.c:3237 wait: 60 s to 1920 s doubling, then 1 hour, twice (6 of 8)
+caught wait-not-saved: FAIL test/vault_test.c:3214 wait: the 5th wrong (a recovery code) starts 30 s, its end shown: Wrong recovery c
+caught wait-zone-ignored: FAIL test/vault_test.c:3288 wait: the session says it in the zone sent (Wrong master password. Wrong 5 times. 
+caught cli-wait-asks: cli FAIL: wait: a new run waits too, before asking
+caught gui-wait-bypass: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:427 wait: the 5th wrong starts 30 s, its end shown 
+caught min-none: FAIL test/vault_test.c:3087 minimum: create refuses 11, nothing made: 
+caught min-bytes: FAIL test/vault_test.c:3062 minimum: 14 bytes decomposed are 10 characters, refused: 
+caught min-not-on-change: FAIL test/vault_test.c:3093 minimum: a change to 11 refused: 
+caught min-no-suggestion: FAIL test/vault_test.c:3127 minimum: its unlock says a longer one is due: (no note)
+caught made-fewer-words: FAIL test/vault_test.c:3164 suggest: 1000 below their bits (least 43.7 words, 122.6 characters), 1000 of the w
+caught made-not-random: FAIL test/vault_test.c:3163 suggest: 1000 of 2000 generated (8 EFF words; 20 characters) fail the minimum
+caught cli-made-stdout: cli FAIL: init: Enter alone shows 8 EFF words with a number, c 20 characters, and their bits in words
+caught gui-made-clipboard: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:154 make one: the clipboard untouched: Oxygen-Cargo
+caught gui-made-use-makes: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:151 make one: Use puts it in both fields and makes 
+caught gui-made-no-timer: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:161 make one: after its time, wiped from the screen
+caught gui-made-kept: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:161 make one: after its time, wiped from the screen
+caught gui-made-fields-kept: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:161 make one: after its time, wiped from the screen
+caught android-made-clipboard: setup FAIL the setup screen uses the clipboard
+caught android-made-use-makes: setup FAIL Use this password does more than fill the fields
+caught android-made-no-timer: FAIL at 5 minutes it goes
+caught android-made-kept: FAIL gone: wiped, only Resume
+caught android-made-fields-kept: FAIL gone: the fields that held it are empty
+caught android-sd-card-here: FAIL an SD card or USB stick is elsewhere
+caught android-unknown-elsewhere: FAIL a provider vault cannot place counts as this phone
+caught pad16k-disabled: FAIL test/vault_test.c:1828 code full: some limits refused the code and some let it be made (21, 0)
+caught common-pw-off: FAIL test/vault_test.c:3077 minimum: common leaked password password1234 refused: 
+caught keyfile-ignored: FAIL test/vault_test.c:3444 keyfile: wrong keyfile refused: This vault requires its keyfile (pass --keyfile FI
+caught eff-not-random: FAIL test/vault_test.c:3166 suggest: 6185 repeats in 2000 draws
+caught secret-mem-no-dd: FAIL test/vault_test.c:3512 secret_mem: kernel /proc/self/smaps confirms MADV_DONTDUMP (dd=0) and MADV_WIPEONF
+caught docs-stale-fp: docs FAIL: README.md contains mismatched SSH fingerprint SHA256:9x1KN9h1hc9a+wobgHkKT5efqckzTuMGUfrJ0kNd1A0 (p
+caught docs-browser-pin: docs FAIL: docs claim no browser certificate is pinned, but Form.java pins 4
+caught docs-wasm-leak: docs FAIL: wasm.c exports non-vault symbol: mlkem1024_encaps
+caught selftest-pq-skip: FAIL test/vault_test.c:2089 self-test: 31 passed, 0 failed:
+caught selftest-kf-skip: FAIL test/vault_test.c:2089 self-test: 31 passed, 0 failed:
+caught audit-leaked-off: FAIL test/vault_test.c:3549 audit: top-10k leaked password flagged
+caught audit-weak-off: FAIL test/vault_test.c:3547 audit: <12 chars flagged short
+caught audit-run-off: FAIL test/vault_test.c:3548 audit: straight run flagged
+caught audit-reuse-off: FAIL test/vault_test.c:3610 audit: exact counts (logins=7 healthy=3 flagged=4 leaked=2 reused=0 weak=3)
+caught audit-includes-trash: FAIL test/vault_test.c:3610 audit: exact counts (logins=8 healthy=1 flagged=7 leaked=3 reused=4 weak=3)
+caught audit-empty-deleted: FAIL test/vault_test.c:3610 audit: exact counts (logins=6 healthy=1 flagged=5 leaked=1 reused=2 weak=2)
+caught search-card-off: FAIL test/vault_test.c:3599 search: matches card brand
+caught gui-lock-keeps-clip: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:559 lock-clip: lock clears clipboard and wipes sec-
+caught gui-modal-clickthrough: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:539 modal: click blocked before render while audit 
+caught gui-keyfile-ignored: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:630 keyfile-gui: vault created with attached keyfil
+caught selftest-audit-skip: FAIL test/vault_test.c:2089 self-test: 31 passed, 0 failed:
+caught android-vkb-default-off: secure-keyboard FAIL: Android SecureKeyboard does not default to ON
+caught android-vkb-no-ime-suppress: secure-keyboard FAIL: Android SecureKeyboard does not suppress system soft IME when enabled
+caught android-vkb-no-tapjack: secure-keyboard FAIL: Android SecureKeyboard does not filter obscured touches (tapjacking)
+caught android-vkb-crockford-ambig: FAIL Crockford excludes ambiguous letter I
+caught ios-vkb-no-inputview: secure-keyboard FAIL: iOS SecureKeyboard does not set field.inputView = kb
+caught gui-vkb-no-shuffle: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:587 vkb: Shuffle permutes key positions
+caught gui-vkb-no-insert: FAIL /__w/vault/vault/build/mutants.PdUTB6/test/gui_test.c:574 vkb: Shift click inserts uppercase and auto-rel
+mutants PASS 222 caught
