@@ -1,0 +1,17 @@
+    iPhone 17 Pro (04487FFD-F77F-4376-ADA2-C8C444A909F0) (Booted) 
+On My iPhone: bitwarden-export.json other.vault 
+Test Case '-[VaultUITests test0Settings]' passed (103.122 seconds).
+Test Case '-[VaultUITests test1Screens]' passed (321.099 seconds).
+Test Case '-[VaultUITests test2FaceID]' passed (39.380 seconds).
+Test Case '-[VaultUITests test2Practice]' passed (38.795 seconds).
+Test Case '-[VaultUITests test3AutoFill]' passed (86.222 seconds).
+Test Case '-[VaultUITests test4Files]' passed (204.717 seconds).
+Test Case '-[VaultUITests test6Selftest]' passed (72.133 seconds).
+Test Case '-[VaultUITests test7Recovery]' passed (150.856 seconds).
+Test Case '-[VaultUITests test8SecureKeyboard]' passed (99.818 seconds).
+** TEST SUCCEEDED **
+On My iPhone after the tests: bitwarden-export.json other.vault passwords.vault vault-export.json 
+files PASS passwords.vault is a vault file; vault-export.json holds 6 items
+Test Case '-[VaultUITests test5BringIn]' passed (77.245 seconds).
+** TEST EXECUTE SUCCEEDED **
+51 screenshots and element lists in /Users/runner/work/vault/vault/build/ui/shots

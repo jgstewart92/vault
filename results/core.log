@@ -1,0 +1,7 @@
+crypto PASS 749 vectors (627 of them NIST ACVP rows: SHA-3, SHAKE, ML-KEM-1024)
+kill: 40 saves killed at random, 40 opened (0 from a backup)
+SKIP protected: Bitwarden's own export: test/bitwarden/bitwarden-password-protected.json is not here (GPL-3.0 test data: test/bitwarden/SOURCE.txt)
+SKIP protected: session_import of Bitwarden's own export: test/bitwarden/bitwarden-password-protected.json is not here (GPL-3.0 test data: test/bitwarden/SOURCE.txt)
+code kill: 20 rounds killed while making codes, 20 opened whole, 20 by the newest code
+code full: 67 sizes, 40 refused the code, 27 made it
+vault PASS 1247 checks

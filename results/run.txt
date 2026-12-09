@@ -1,0 +1,5 @@
+run 4, commit b6aa9fa49042c028139960f159414a3ddac8707f
+start 2026-12-09T01:18:36Z
+end 2026-12-09T01:54:03Z
+core: success, simulator: success, ui: success
+crash reports: 0

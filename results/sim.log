@@ -1,0 +1,123 @@
+== the C core
+== the core's tests, built for the simulator
+== the app's Objective-C
+== the extension's Objective-C
+== linking
+== bundles
+/Users/runner/work/vault/vault/build/sim/Vault.app/Info.plist: OK
+/Users/runner/work/vault/vault/build/sim/Vault.app/PlugIns/AutoFill.appex/Info.plist: OK
+== signing to run locally
+/Users/runner/work/vault/vault/build/sim/Vault.app/PlugIns/AutoFill.appex: replacing existing signature
+/Users/runner/work/vault/vault/build/sim/Vault.app: replacing existing signature
+/Users/runner/work/vault/vault/build/sim/Vault.app: valid on disk
+/Users/runner/work/vault/vault/build/sim/Vault.app: satisfies its Designated Requirement
+== a simulator
+    iPhone 17 Pro (04487FFD-F77F-4376-ADA2-C8C444A909F0) (Shutdown) 
+Monitoring boot status for iPhone 17 Pro (04487FFD-F77F-4376-ADA2-C8C444A909F0).
+[2026-12-09 01:21:20 +0000] Status=2, isTerminal=NO, Elapsed=00:57.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.-0LaunchServicesMigrator (00LaunchServicesMigrator.migrator, user-agnostic)
+		Migration Elapsed:00:50 seconds
+
+[2026-12-09 01:21:21 +0000] Status=2, isTerminal=NO, Elapsed=00:58.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.-0LaunchServicesMigrator (00LaunchServicesMigrator.migrator, user-agnostic)
+		Migration Elapsed:00:51 seconds
+
+[2026-12-09 01:21:22 +0000] Status=2, isTerminal=NO, Elapsed=00:59.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.-0LaunchServicesMigrator (00LaunchServicesMigrator.migrator, user-agnostic)
+		Migration Elapsed:00:52 seconds
+
+[2026-12-09 01:21:23 +0000] Status=2, isTerminal=NO, Elapsed=01:00.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.-0LaunchServicesMigrator (00LaunchServicesMigrator.migrator, user-agnostic)
+		Migration Elapsed:00:53 seconds
+
+[2026-12-09 01:21:24 +0000] Status=2, isTerminal=NO, Elapsed=01:01.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.-0LaunchServicesMigrator (00LaunchServicesMigrator.migrator, user-agnostic)
+		Migration Elapsed:00:54 seconds
+
+[2026-12-09 01:21:25 +0000] Status=2, isTerminal=NO, Elapsed=01:02.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.-0LaunchServicesMigrator (00LaunchServicesMigrator.migrator, user-agnostic)
+		Migration Elapsed:00:55 seconds
+
+[2026-12-09 01:21:26 +0000] Status=2, isTerminal=NO, Elapsed=01:03.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.-0LaunchServicesMigrator (00LaunchServicesMigrator.migrator, user-agnostic)
+		Migration Elapsed:00:56 seconds
+
+[2026-12-09 01:21:27 +0000] Status=2, isTerminal=NO, Elapsed=01:04.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.-0LaunchServicesMigrator (00LaunchServicesMigrator.migrator, user-agnostic)
+		Migration Elapsed:00:57 seconds
+
+[2026-12-09 01:21:31 +0000] Status=2, isTerminal=NO, Elapsed=01:07.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.-0LaunchServicesMigrator (00LaunchServicesMigrator.migrator, user-agnostic)
+		Migration Elapsed:00:58 seconds
+
+[2026-12-09 01:21:34 +0000] Status=2, isTerminal=NO, Elapsed=01:10.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.managedconfiguration.migrator (MCProfile.migrator, user-agnostic)
+		Migration Elapsed:01:00 seconds
+
+[2026-12-09 01:21:36 +0000] Status=2, isTerminal=NO, Elapsed=01:12.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.managedconfiguration.migrator (MCProfile.migrator, user-agnostic)
+		Migration Elapsed:01:03 seconds
+
+[2026-12-09 01:21:38 +0000] Status=2, isTerminal=NO, Elapsed=01:14.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.WebBookmarks.migrator (WebBookmarks.migrator)
+		Migration Elapsed:01:05 seconds
+
+[2026-12-09 01:21:39 +0000] Status=2, isTerminal=NO, Elapsed=01:15.
+	Waiting on Data Migration
+		Reason:Running plugin com.apple.locationd.migrator (CoreLocationMigrator.migrator)
+		Migration Elapsed:01:07 seconds
+
+[2026-12-09 01:21:43 +0000] Status=4, isTerminal=NO, Elapsed=01:19.
+	Waiting on System App
+
+[2026-12-09 01:21:45 +0000] Status=4, isTerminal=NO, Elapsed=01:21.
+	Waiting on System App
+
+[2026-12-09 01:21:47 +0000] Status=4, isTerminal=NO, Elapsed=01:23.
+	Waiting on System App
+
+[2026-12-09 01:21:48 +0000] Status=4, isTerminal=NO, Elapsed=01:24.
+	Waiting on System App
+
+[2026-12-09 01:21:48 +0000] Status=4, isTerminal=NO, Elapsed=01:24.
+	Waiting on System App
+
+[2026-12-09 01:21:50 +0000] Status=4, isTerminal=NO, Elapsed=01:26.
+	Waiting on System App
+
+[2026-12-09 01:21:51 +0000] Status=4, isTerminal=NO, Elapsed=01:27.
+	Waiting on System App
+
+[2026-12-09 01:21:58 +0000] Status=4294967295, isTerminal=YES, Elapsed=01:35.
+	Finished
+
+== the core's tests inside the simulator
+crypto PASS 749 vectors (627 of them NIST ACVP rows: SHA-3, SHAKE, ML-KEM-1024)
+crypto_test: passed in the simulator
+kill: 40 saves killed at random, 40 opened (0 from a backup)
+SKIP protected: Bitwarden's own export: test/bitwarden/bitwarden-password-protected.json is not here (GPL-3.0 test data: test/bitwarden/SOURCE.txt)
+SKIP protected: session_import of Bitwarden's own export: test/bitwarden/bitwarden-password-protected.json is not here (GPL-3.0 test data: test/bitwarden/SOURCE.txt)
+code kill: 20 rounds killed while making codes, 20 opened whole, 20 by the newest code
+code full: 67 sizes, 40 refused the code, 27 made it
+vault PASS 1247 checks
+vault_test: passed in the simulator
+== the app
+org.jste.vault: 6461
+Detected file type from extension: PNG
+Note: No display specified. Defaulting to display: 539D0ECC-60B4-4BFC-98BA-4450CF652C8B (screenID: 1, name: LCD)
+Wrote screenshot to: /Users/runner/work/vault/vault/build/sim/launch.png
+screenshot: /Users/runner/work/vault/vault/build/sim/launch.png
+the app is running after 8 s: pid 6461
+the AutoFill extension is registered

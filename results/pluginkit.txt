@@ -1,0 +1,2 @@
+     org.jste.vault.autofill(0.8.1)	D899BF74-E9AE-488F-B45C-34040C9B8668	2026-12-09 01:23:31 +0000	/Users/runner/Library/Developer/CoreSimulator/Devices/04487FFD-F77F-4376-ADA2-C8C444A909F0/data/Containers/Bundle/Application/43B734E7-E958-49A2-9A29-7674EFB1EA48/Vault.app/PlugIns/AutoFill.appex
+ (1 plug-in)
